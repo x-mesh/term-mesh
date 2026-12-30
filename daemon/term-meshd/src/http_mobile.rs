@@ -3200,6 +3200,15 @@ fn without_private_key_rows(lines: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
+/// An answer with the time its CLI logged it, when the row has one.
+fn answered_entry(row: &Value, id: &str, text: &str) -> Value {
+    let mut entry = json!({ "id": id, "kind": "answered", "text": text });
+    if let Some(at) = row.get("timestamp").filter(|at| at.is_string()) {
+        entry["at"] = at.clone();
+    }
+    entry
+}
+
 pub(crate) fn claude_entries(lines: &[Value]) -> Vec<Value> {
     let mut entries = Vec::new();
     let mut tools: HashMap<String, usize> = HashMap::new();
@@ -3272,7 +3281,11 @@ pub(crate) fn claude_entries(lines: &[Value]) -> Vec<Value> {
                                 .and_then(Value::as_str)
                                 .filter(|t| !t.trim().is_empty())
                             {
-                                entries.push(json!({ "id": format!("{id}:{index}"), "kind": "answered", "text": bounded_text(text) }));
+                                entries.push(answered_entry(
+                                    row,
+                                    &format!("{id}:{index}"),
+                                    &bounded_text(text),
+                                ));
                             }
                         }
                         Some("tool_use") => {
@@ -3324,7 +3337,7 @@ pub(crate) fn codex_entries(lines: &[Value]) -> Vec<Value> {
                 if text.trim().is_empty() {
                     continue;
                 }
-                entries.push(json!({ "id": id, "kind": "answered", "text": text }));
+                entries.push(answered_entry(row, id, &text));
             }
         } else if kind == "custom_tool_call" || kind == "function_call" {
             let call_id = payload.get("call_id").and_then(Value::as_str).unwrap_or(id);

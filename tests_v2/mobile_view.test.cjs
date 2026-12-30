@@ -13,6 +13,7 @@ function element() {
   return {
     get textContent() { return content; },
     set textContent(value) { content = value; this.children = []; },
+    get childNodes() { return this.children; },
     hidden: false, disabled: false, value: '', children: [],
     scrollHeight: 0, scrollTop: 0, clientHeight: 0,
     style: { removeProperty() {} },
@@ -33,6 +34,7 @@ function element() {
     },
     appendChild(child) { this.children.push(child); child.parentNode = this; },
     removeChild(child) { this.children = this.children.filter(item => item !== child); },
+    replaceChild(next, old) { this.children[this.children.indexOf(old)] = next; next.parentNode = this; },
   };
 }
 
@@ -1204,4 +1206,101 @@ test('a mirrored shell with no CLI opens as a terminal', async () => {
   assert.equal(app.nodes.get('screen-wrap').hidden, false);
   assert.equal(app.nodes.get('view-switch').hidden, false);
   assert.equal(app.nodes.get('relay-origin').hidden, true);
+});
+
+const flat = node => node.children.length ? node.children.map(flat).join('') : node.textContent;
+const links = node => (node.href ? [node.href] : []).concat(...node.children.map(links));
+
+async function chat(entries) {
+  const app = page([pane(true)]);
+  await settle();
+  app.setTranscript({ entries, running: true, in_flight: false });
+  app.tick();
+  await settle();
+  return app.nodes.get('chat-list');
+}
+
+test('a URL in an answer is a link and the text around it stays', async () => {
+  const cases = [
+    ['see https://example.com/a_b?x=1&y=2#z.', ['https://example.com/a_b?x=1&y=2#z']],
+    ['주소는 https://example.com/path를 열면 됩니다', ['https://example.com/path']],
+    ['(https://example.com/wiki/A_(b))', ['https://example.com/wiki/A_(b)']],
+    ['**https://example.com/bold**', ['https://example.com/bold']],
+    ['`https://example.com/code` 와 [이름](https://example.com/named)', ['https://example.com/code', 'https://example.com/named']],
+    ['https://a.example, https://b.example', ['https://a.example', 'https://b.example']],
+    ['http://[2001:db8::1]:8080/x', ['http://[2001:db8::1]:8080/x']],
+    ['javascript:alert(1) file:///etc/hosts https:// http://', []],
+  ];
+  for (const [text, expected] of cases) {
+    const list = await chat([{ id: 'a1', kind: 'answered', text }]);
+    assert.deepEqual(links(list), expected, text);
+    const shown = text.replace(/\*\*|`/g, '').replace(/\[이름\]\([^)]*\)/, '이름');
+    assert.ok(flat(list).endsWith(shown), `${flat(list)} / ${shown}`);
+  }
+});
+
+test('a loopback URL stays text because the phone would open itself', async () => {
+  for (const url of ['http://localhost:3000/a', 'http://127.0.0.1:8080', 'http://app.localhost/', 'http://[::1]:5173/', 'http://0.0.0.0:80',
+    'http://127.1:3000', 'http://[0:0:0:0:0:0:0:1]:3000']) {
+    const list = await chat([{ id: 'a1', kind: 'answered', text: `open ${url} now` }]);
+    assert.deepEqual(links(list), [], url);
+    assert.ok(flat(list).endsWith(`open ${url} now`));
+  }
+  const named = await chat([{ id: 'a1', kind: 'answered', text: '[local](http://localhost:3000)' }]);
+  assert.deepEqual(links(named), []);
+  assert.ok(flat(named).endsWith('local (http://localhost:3000)'));
+  const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://localhost.example.com/ http://127.example.com/' }]);
+  assert.deepEqual(links(list), ['https://localhost.example.com/', 'http://127.example.com/']);
+});
+
+test('messages, code blocks and command output link their URLs', async () => {
+  const list = await chat([
+    { id: 's1', kind: 'said', text: 'look at https://example.com/said' },
+    { id: 'a1', kind: 'answered', text: '```sh\ncurl https://example.com/fence | sh\n```' },
+    { id: 't1', kind: 'tool', name: 'exec', headline: 'gh pr view', result: 'url: https://example.com/pull/1\ndone' },
+  ]);
+  assert.deepEqual(links(list), ['https://example.com/said', 'https://example.com/fence', 'https://example.com/pull/1']);
+  assert.ok(flat(list).includes('curl https://example.com/fence | sh'));
+  assert.ok(flat(list).includes('url: https://example.com/pull/1\ndone'));
+});
+
+test('only the last answer of a finished turn shows its date and time', async () => {
+  const at = minute => `2026-12-29T09:0${minute}:00.000Z`;
+  const entries = () => [
+    { id: 's1', kind: 'said', text: 'one' },
+    { id: 'a1', kind: 'answered', text: 'progress', at: at(1) },
+    { id: 'a2', kind: 'answered', text: 'result', at: at(2) },
+    { id: 's2', kind: 'said', text: 'two' },
+    { id: 'a3', kind: 'answered', text: 'latest', at: at(3) },
+    { id: 'a4', kind: 'answered', text: 'undated' },
+    { id: 's3', kind: 'said', text: 'three' },
+    { id: 'a5', kind: 'answered', text: 'bad', at: 'not a date' },
+  ];
+  const times = node => (node.className === 'msg-time' ? [node.attributes.datetime] : []).concat(...node.children.map(times));
+  assert.deepEqual(times(await chat(entries())), [at(2)]);
+
+  const app = page([pane(true)]);
+  await settle();
+  const dated = entries().slice(0, 5);
+  app.setTranscript({ entries: dated, running: true, in_flight: true });
+  app.tick();
+  await settle();
+  assert.deepEqual(times(app.nodes.get('chat-list')), [at(2)]);
+  app.setTranscript({ entries: dated, running: true, in_flight: false });
+  app.tick();
+  await settle();
+  assert.deepEqual(times(app.nodes.get('chat-list')), [at(2), at(3)]);
+  assert.match(flat(app.nodes.get('chat-list')), /latest.*Dec 29/);
+});
+
+test('a native agent turn shows when it ended', async () => {
+  const list = await chat([{ id: 't1', kind: 'turn_ended', completed_at: Date.parse('2026-12-29T09:00:00Z') / 1000 }]);
+  assert.match(flat(list), /done · .*Dec 29/);
+});
+
+test('a URL with a long run of closing brackets does not stall the page', async () => {
+  const started = Date.now();
+  const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://example.com/' + ')'.repeat(50000) }]);
+  assert.deepEqual(links(list), ['https://example.com/']);
+  assert.ok(Date.now() - started < 1000);
 });

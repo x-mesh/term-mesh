@@ -1061,6 +1061,30 @@
     return items;
   }
 
+  // The CLI log dates every line. Only the last answer of a finished turn
+  // shows its time; the lines before it are progress, seconds apart.
+  function markFinalAnswers(entries, inFlight) {
+    var last = null;
+    entries.forEach(function (e) {
+      if (e.kind === 'answered') {
+        e.final = false;
+        last = e;
+      } else if (last && (e.kind === 'said' || e.kind === 'notice')) {
+        last.final = true;
+        last = null;
+      }
+    });
+    if (last) { last.final = !inFlight; }
+  }
+
+  function dateTime(when) {
+    var date = new Date(when);
+    if (isNaN(date.getTime())) { return ''; }
+    var parts = { month: 'short', day: 'numeric', weekday: 'short', hour: 'numeric', minute: '2-digit' };
+    if (date.getFullYear() !== new Date().getFullYear()) { parts.year = 'numeric'; }
+    return date.toLocaleString(navigatorLanguage || undefined, parts);
+  }
+
   function buildActivity(group) {
     var tools = group.tools;
     var running = tools.some(function (t) { return t.running; });
@@ -1152,12 +1176,12 @@
       var details = document.createElement('div'); details.className = 'tool-details';
       if (e.headline) {
         var commandLabel = document.createElement('div'); commandLabel.className = 'tool-section-label'; commandLabel.textContent = tr(e.name === 'exec' ? 'Command' : 'Input');
-        var command = document.createElement('pre'); command.className = 'tool-command'; command.textContent = e.headline;
+        var command = document.createElement('pre'); command.className = 'tool-command'; appendLinked(command, e.headline);
         details.appendChild(commandLabel); details.appendChild(command);
       }
       if (e.result) {
         var resultLabel = document.createElement('div'); resultLabel.className = 'tool-section-label'; resultLabel.textContent = tr('Output');
-        var pre = document.createElement('pre'); pre.className = 'tool-output'; pre.textContent = e.result;
+        var pre = document.createElement('pre'); pre.className = 'tool-output'; appendLinked(pre, e.result);
         details.appendChild(resultLabel); details.appendChild(pre);
       }
       if (details.childNodes.length) { node.appendChild(details); }
@@ -1169,17 +1193,24 @@
       appendMessage(node, tr(e.speaker === 'leader' ? 'Leader' : 'You'), e.text || '');
     } else if (e.kind === 'answered') {
       node.className = 'msg answered'; appendMessage(node, tr('Agent'), e.text || '', true);
+      var stamp = e.final && e.at ? dateTime(e.at) : '';
+      if (stamp) {
+        var time = document.createElement('time'); time.className = 'msg-time';
+        time.setAttribute('datetime', e.at); time.textContent = stamp;
+        node.appendChild(time);
+      }
     } else if (e.kind === 'thought') {
-      node.className = 'msg thought'; node.textContent = (e.text || '').slice(0, 400);
+      node.className = 'msg thought'; appendLinked(node, (e.text || '').slice(0, 400));
     } else if (e.kind === 'turn_ended') {
       node.className = 'msg turn' + (e.failed ? ' failed' : '');
       var bits = [tr(e.failed ? 'failed' : 'done')];
       if (e.duration) { bits.push(Math.round(e.duration) + 's'); }
       if (e.cost) { bits.push('$' + Number(e.cost).toFixed(3)); }
       if (e.tokens_in || e.tokens_out) { bits.push('↑' + (e.tokens_in || 0) + ' ↓' + (e.tokens_out || 0)); }
+      if (e.completed_at) { bits.push(dateTime(e.completed_at * 1000)); }
       node.textContent = bits.join(' · ');
     } else {
-      node.className = 'msg notice'; node.textContent = e.text || '';
+      node.className = 'msg notice'; appendLinked(node, e.text || '');
     }
     return node;
   }
@@ -1191,7 +1222,7 @@
       content.className += ' md';
       renderMarkdown(content, text || '');
     } else {
-      content.textContent = text;
+      appendLinked(content, text);
     }
     node.appendChild(role); node.appendChild(content);
   }
@@ -1215,7 +1246,7 @@
   var MD_ITEM = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
   // One alternation per inline form. Code comes first: its body must stay
   // literal, so nothing inside a span may be re-scanned for emphasis.
-  var MD_INLINE = /`([^`]+)`|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\n]+)\*|_([^_\n]+)_|~~([\s\S]+?)~~|\[([^\]\n]+)\]\(([^()\s]+)\)/;
+  var MD_INLINE = /`([^`]+)`|\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|\*([^*\n]+)\*|_([^_\n]+)_|~~([\s\S]+?)~~|\[([^\]\n]+)\]\(([^()\s]+)\)|(https?:\/\/[!#$%&'()*+,\-.\/0-9:;=?@A-Z\[\]_a-z~]+)/i;
 
   // Selecting text inside a horizontally scrolling block on a phone is close
   // to impossible, so code gets a copy button where the clipboard is usable.
@@ -1260,7 +1291,7 @@
   function buildLink(label, href) {
     // Only the two schemes the listener itself speaks; anything else keeps
     // its target visible as text instead of becoming a clickable unknown.
-    if (!/^https?:\/\//i.test(href)) {
+    if (!/^https?:\/\//i.test(href) || opensThePhone(href)) {
       var plain = document.createElement('span');
       plain.textContent = label + ' (' + href + ')';
       return plain;
@@ -1274,16 +1305,67 @@
     return a;
   }
 
+  // ASCII only, so a Korean particle written right after a URL stays out of it.
+  var URL_RUN = /https?:\/\/[!#$%&'()*+,\-.\/0-9:;=?@A-Z\[\]_a-z~]+/i;
+
+  // Loopback names the pane's machine, and on the phone it would open the
+  // phone itself. The parser folds spellings such as 127.1 into one form.
+  function opensThePhone(url) {
+    try {
+      return /^(?:(?:.+\.)?localhost\.?|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/.test(new URL(url).hostname);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // Drops what belongs to the sentence or the markdown around the URL: closing
+  // punctuation, and a bracket that the URL itself did not open.
+  function trimUrl(url) {
+    var extra = {
+      ')': url.split(')').length - url.split('(').length,
+      ']': url.split(']').length - url.split('[').length
+    };
+    var end = url.length;
+    for (; end > 0; end--) {
+      var last = url.charAt(end - 1);
+      if (last in extra) {
+        if (extra[last] <= 0) { break; }
+        extra[last]--;
+      } else if (!/[.,;:!?'*_~]/.test(last)) {
+        break;
+      }
+    }
+    return url.slice(0, end);
+  }
+
+  function appendUrl(parent, url) {
+    parent.appendChild(opensThePhone(url) ? document.createTextNode(url) : buildLink(url, url));
+  }
+
+  // Literal text whose URLs can be tapped: code, command output, messages.
+  function appendLinked(parent, text) {
+    var rest = String(text);
+    var m;
+    while ((m = URL_RUN.exec(rest))) {
+      if (m.index) { parent.appendChild(document.createTextNode(rest.slice(0, m.index))); }
+      var url = trimUrl(m[0]);
+      appendUrl(parent, url);
+      rest = rest.slice(m.index + url.length);
+    }
+    if (rest) { parent.appendChild(document.createTextNode(rest)); }
+  }
+
   function renderInline(parent, text) {
     var rest = String(text);
     while (rest) {
       var m = MD_INLINE.exec(rest);
       if (!m) { parent.appendChild(document.createTextNode(rest)); return; }
       if (m.index) { parent.appendChild(document.createTextNode(rest.slice(0, m.index))); }
+      var length = m[0].length;
       if (m[1] !== undefined) {
         var code = document.createElement('code');
         code.className = 'md-code-inline';
-        code.textContent = m[1];
+        appendLinked(code, m[1]);
         parent.appendChild(code);
       } else if (m[2] !== undefined || m[3] !== undefined) {
         var strong = document.createElement('strong');
@@ -1297,10 +1379,14 @@
         var del = document.createElement('del');
         renderInline(del, m[6]);
         parent.appendChild(del);
-      } else {
+      } else if (m[7] !== undefined) {
         parent.appendChild(buildLink(m[7], m[8]));
+      } else {
+        var url = trimUrl(m[9]);
+        appendUrl(parent, url);
+        length = url.length;
       }
-      rest = rest.slice(m.index + m[0].length);
+      rest = rest.slice(m.index + length);
     }
   }
 
@@ -1358,7 +1444,7 @@
         var pre = document.createElement('pre');
         pre.className = 'md-code';
         if (fence[1]) { pre.setAttribute('data-lang', fence[1]); }
-        pre.textContent = body.join('\n');
+        appendLinked(pre, body.join('\n'));
         parent.appendChild(codeBlock(pre, body.join('\n')));
         continue;
       }
@@ -1468,6 +1554,7 @@
   // so each entry is re-rendered only when its serialized form changes.
   function renderChat(data) {
     var entries = (data && data.entries) || [];
+    markFinalAnswers(entries, !!(data && (data.in_flight || data.thinking)));
     var items = groupChatEntries(entries);
     var stick = isAtBottom(el.chatList);
     var grew = false;
