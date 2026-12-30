@@ -117,6 +117,8 @@ entry {
   workspace_id, workspace_title     목록 화면의 묶음
   attention      {id, text, at}     앱에서 아직 읽지 않은 알림 (없으면 null)
   this_host      true면 이 Mac의 daemon이 가진 pane (relay 표시를 하지 않음)
+  origin_surface this_host pane의 daemon surface id. CLI 프로세스는 이 id로 태그된다
+  custom_title   사용자가 직접 붙인 제목이면 true
 }
 ```
 
@@ -303,7 +305,7 @@ frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. CORS 없음. POST�
 |---|---|---|---|
 | GET | `/`, `/t/{surface_id}` | | 모바일 페이지 (`/app.js`, `/app.css` 정적 파일) |
 | GET | `/api/health` | | `{ok, auth_mode, version}` |
-| GET | `/api/targets?surface=<id>` | `surface`를 주면 그 pane만 | `{targets: [{surface_id, kind, team_name, agent_cli, title, cwd, source: gui\|headless, keys, owner, created_at, expires_at, auto, workspace_id, workspace_title, attention, this_host}], attention: [{surface_id, id}], total, now}`. `attention`과 `total`은 `surface`와 무관하게 전체 기준이다. 호출 시 만료·dead socket entry를 prune |
+| GET | `/api/targets?surface=<id>` | `surface`를 주면 그 pane만 | `{targets: [{surface_id, kind, team_name, agent_cli, title, cwd, source: gui\|headless, keys, owner, created_at, expires_at, auto, workspace_id, workspace_title, attention, this_host, custom_title, session_name, activity: {state: working\|waiting\|idle\|null, answered_at}\|null}], attention: [{surface_id, id}], total, now}`. `attention`과 `total`은 `surface`와 무관하게 전체 기준이다. 이 Mac의 daemon이 가진 pane(`this_host`)의 `title`과 `cwd`는 daemon이 지금 읽은 값이다. 앱도 모든 pane의 제목과 폴더를 보내지만, 화면에 없는 pane은 예전 값일 수 있어 쓰지 않는다. 직접 붙인 제목은 그대로 둔다. `activity`와 `session_name`은 이 Mac에서 실행 중인 CLI만 채운다. Claude의 상태와 이름은 `~/.claude/sessions/<pid>.json`(`busy`/`waiting`/`idle`/`shell`), Codex의 상태는 rollout 로그에서 읽고, `answered_at`은 로그에 남은 마지막 답변 시각(RFC 3339)이다. 다른 호스트의 pane은 null이다. 호출 시 만료·dead socket entry를 prune |
 | GET | `/api/targets/{id}/screen?lines=200` | `lines` 20..1000 | `{surface_id, kind, lines, text, captured_at}` |
 | GET | `/api/targets/{id}/screen?lines=200&format=styled` | 위와 같음 | `{format: "styled", columns, rows: [[{t, fg?, bg?, b?, d?, i?, u?, inv?}]], cursor: {row, col}\|null, captured_at}`. 앱 `surface.read_screen_grid`(Ghostty render-grid 프레임)의 span을 daemon이 행별로 배치(열 간격은 공백으로 채움, invisible은 공백, scrollback 행 다음에 active 행, 커서·마지막 내용 아래의 빈 행은 제거). fg/bg는 `#rrggbb`(터미널 기본색이면 생략). 구형 앱이면 `format: "text"`로 내려감 |
 | POST | `/api/targets/{id}/text` | `{text, request_id?, mode?, submit?}` | leader: 202 `{request_id, stored, wake_dispatched, request_replayed, claimed_by_leader}` / pane: 200 `{delivered, deduplicated, request_id, mode}` / agent: 202 `{delivered, delivery_scope}` (`team.send`로 한 턴 전달, request_id 10분 dedupe) |

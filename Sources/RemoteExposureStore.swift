@@ -378,6 +378,10 @@ extension RemoteExposureStore {
         var relayHost: String = ""
         /// The mirrored surface belongs to this Mac's own daemon.
         var isThisMac: Bool = false
+        /// The daemon's own id of that surface, which its processes are tagged
+        /// with; the panel id means nothing to them.
+        var originSurface: String = ""
+        var hasCustomTitle: Bool = false
     }
 
     /// How much the phone may send back to a terminal-backed pane.
@@ -444,6 +448,8 @@ extension RemoteExposureStore {
             "remote_pane": remotePane,
             "relay_host": pane.relayHost,
             "this_host": pane.isThisMac,
+            "origin_surface": pane.isThisMac ? pane.originSurface : "",
+            "custom_title": pane.hasCustomTitle,
             "agent_cli": pane.agentCLI,
             "title": pane.title,
             "cwd": pane.cwd,

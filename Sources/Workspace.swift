@@ -1057,7 +1057,9 @@ final class Workspace: Identifiable {
             identity.isRemotePane = true
             identity.relayHost = PeerHostProfileStore.shared.displayLabel(for: hostKey)
             identity.isThisMac = PeerHostProfileStore.isThisMac(hostKey)
+            identity.originSurface = mobileOriginSurface(panelId: panelId) ?? ""
         }
+        identity.hasCustomTitle = panelCustomTitles[panelId] != nil
         identity.agentCLI = terminalPanel(for: panelId)?.agentCLI?.rawValue
             ?? (panel as? AgentPanel)?.cli
             ?? ""

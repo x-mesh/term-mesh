@@ -104,6 +104,8 @@
     'Shells {n}': '셸 {n}',
     'Needs attention': '확인 필요',
     'Recent': '최근',
+    'Working': '작업 중',
+    'Waiting for input': '입력 대기',
     'Other panes': '기타 pane',
     'shell': '셸',
     'read only': '읽기 전용',
@@ -783,7 +785,9 @@
 
   function hostOf(t) { return t.remote_pane && !t.this_host ? t.relay_host || tr('another Mac') : ''; }
 
-  function targetName(t) { return t.title || t.agent_name || shortPath(t.cwd) || t.surface_id.slice(0, 8); }
+  // An agent pane can keep the shell's title, or none, while its CLI has named
+  // the conversation.
+  function targetName(t) { return (!t.custom_title && t.session_name) || t.title || t.agent_name || shortPath(t.cwd) || t.surface_id.slice(0, 8); }
 
   function targetPlace(t) {
     var bits = [];
@@ -796,7 +800,7 @@
   }
 
   function matchesSearch(t, words) {
-    var text = [t.title, t.cwd, t.workspace_title, hostOf(t), t.agent_cli, t.agent_name, t.team_name]
+    var text = [t.title, t.session_name, t.cwd, t.workspace_title, hostOf(t), t.agent_cli, t.agent_name, t.team_name]
       .join(' ').toLowerCase();
     return words.every(function (word) { return text.indexOf(word) !== -1; });
   }
@@ -887,7 +891,7 @@
       item = { key: key, node: document.createElement('button') };
       item.node.type = 'button';
       item.node.className = 'picker-row';
-      ['cli', 'name', 'place', 'note'].forEach(function (part) {
+      ['cli', 'name', 'place', 'note', 'when'].forEach(function (part) {
         item[part] = document.createElement('span');
         item[part].className = 'picker-' + part;
         item.node.appendChild(item[part]);
@@ -900,6 +904,12 @@
     setText(item.name, targetName(t));
     setText(item.place, [showWorkspace && t.workspace_title, targetPlace(t)].filter(Boolean).join(' · '));
     setText(item.note, section === 'waiting' ? t.attention.text : '');
+    var activity = t.activity || {};
+    item.node.classList.toggle('is-working', activity.state === 'working');
+    setText(item.when, [
+      activity.state === 'working' ? tr('Working') : activity.state === 'waiting' ? tr('Waiting for input') : '',
+      activity.answered_at ? shortTime(activity.answered_at) : ''
+    ].filter(Boolean).join(' · '));
     return item;
   }
 
@@ -1075,6 +1085,14 @@
       }
     });
     if (last) { last.final = !inFlight; }
+  }
+
+  // Today needs no date; the row has little width to spare.
+  function shortTime(when) {
+    var date = new Date(when);
+    if (isNaN(date.getTime())) { return ''; }
+    if (date.toDateString() !== new Date().toDateString()) { return dateTime(when); }
+    return date.toLocaleTimeString(navigatorLanguage || undefined, { hour: 'numeric', minute: '2-digit' });
   }
 
   function dateTime(when) {

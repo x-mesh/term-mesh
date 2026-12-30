@@ -157,12 +157,27 @@ pub fn parse_logins(raw: Option<&str>) -> BTreeSet<String> {
         .collect()
 }
 
+/// What the CLI says about its own turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnState {
+    Working,
+    /// Stopped on a question or an approval.
+    Waiting,
+    Idle,
+}
+
 /// The CLI session a pane is running.
+#[derive(Default)]
 pub struct PaneSession {
     pub cli: String,
     /// None while the CLI is running but has written nothing a transcript
     /// can be read from: a fresh session only appears after its first reply.
     pub session_id: Option<String>,
+    /// None when the CLI keeps no such record.
+    pub turn: Option<TurnState>,
+    /// The title the CLI gave the conversation.
+    pub name: Option<String>,
 }
 
 /// Finds the session behind a surface whose exposure record carries none.
@@ -255,9 +270,36 @@ impl MobileState {
             return Some(PaneSession {
                 cli: entry.agent_cli.clone(),
                 session_id: Some(session_id.to_string()),
+                ..PaneSession::default()
             });
         }
         self.session_resolver.as_ref()?(&entry.surface_id)
+    }
+
+    /// The CLI process behind this entry when it runs on this machine.
+    ///
+    /// A pane that mirrors this daemon's own surface has the app's panel id,
+    /// while its processes are tagged with the surface's id.
+    fn running_session(&self, entry: &Entry) -> Option<PaneSession> {
+        let id = match (entry.remote_pane, entry.this_host) {
+            (true, false) => return None,
+            (true, true) if entry.origin_surface.is_empty() => return None,
+            (true, true) => &entry.origin_surface,
+            (false, _) => &entry.surface_id,
+        };
+        self.session_resolver.as_ref()?(id)
+    }
+
+    /// The title and directory of this daemon's own surface right now.
+    ///
+    /// The app stops following both while a mirrored pane is off screen, so
+    /// what it sent can be hours old.
+    fn live_surface(&self, entry: &Entry) -> Option<Value> {
+        if !entry.remote_pane || !entry.this_host || entry.origin_surface.is_empty() {
+            return None;
+        }
+        let params = json!({ "surface_id": entry.origin_surface });
+        self.surface_access.as_ref()?("surface.describe", &params)?.ok()
     }
 
     /// Whether the phone should offer Chat beside Terminal.
@@ -601,6 +643,15 @@ async fn health_handler(State(state): State<SharedState>) -> Response {
     .into_response()
 }
 
+/// The title without the frame a CLI animates in front of it, as the app
+/// strips it (`Workspace.mobileTitle`).
+fn without_title_spinner(title: &str) -> &str {
+    title.trim_start_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{2800}'..='\u{28FF}' | '\u{25D0}'..='\u{25D3}' | '\u{2733}')
+    })
+}
+
 /// One target as the page sees it.
 ///
 /// `chat_capable` and `agent_cli` are answered by `state`, not read straight
@@ -621,15 +672,29 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
     } else {
         entry.agent_cli.clone()
     };
+    let chat_capable = entry.chat_capable || session.is_some();
+    // The lookup above asked the same resolver unless the record answered it.
+    let running = match session {
+        Some(session) if !entry.remote_pane && entry.session_id.is_none() => Some(session),
+        _ => state.running_session(entry),
+    };
+    let live = state.live_surface(entry);
+    let live = |key: &str| live.as_ref()?.get(key)?.as_str().map(str::to_string);
+    let cwd = live("cwd").unwrap_or_else(|| entry.cwd.clone());
+    let title = live("title")
+        .filter(|_| !entry.custom_title)
+        .map(|title| without_title_spinner(&title).to_string())
+        .unwrap_or_else(|| entry.title.clone());
+    let activity = running.as_ref().and_then(|s| session_activity(s, &cwd));
     json!({
         "surface_id": entry.surface_id,
         "kind": entry.kind,
-        "chat_capable": entry.chat_capable || session.is_some(),
+        "chat_capable": chat_capable,
         "team_name": entry.team_name,
         "agent_name": entry.agent_name,
         "agent_cli": cli,
-        "title": entry.title,
-        "cwd": entry.cwd,
+        "title": title,
+        "cwd": cwd,
         "source": if entry.app_socket.is_some() { "gui" } else { "headless" },
         "remote_pane": entry.remote_pane,
         "relay_host": entry.relay_host,
@@ -639,6 +704,9 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
         "workspace_id": entry.workspace_id,
         "workspace_title": entry.workspace_title,
         "attention": entry.attention,
+        "custom_title": entry.custom_title,
+        "session_name": running.and_then(|s| s.name),
+        "activity": activity,
         "owner": entry.owner,
         "created_at": entry.created_at,
         "expires_at": entry.expires_at,
@@ -2856,6 +2924,129 @@ pub(crate) fn tail_json_lines(path: &FsPath) -> Result<Vec<Value>, ApiError> {
     state.carry = buffer[consumed..].to_vec();
     state.offset = file.stream_position().unwrap_or(len);
     Ok(state.lines.iter().cloned().collect())
+}
+
+/// Whether a listed session is working and when it last said something.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct SessionActivity {
+    pub state: Option<TurnState>,
+    /// When the agent wrote its newest text, as its log dates it.
+    pub answered_at: Option<String>,
+}
+
+fn session_activity(session: &PaneSession, cwd: &str) -> Option<SessionActivity> {
+    let log = session.session_id.as_deref().and_then(|id| {
+        match session.cli.as_str() {
+            "claude" => claude_session_path_in(&home_dir().ok()?.join(".claude/projects"), cwd, id),
+            "codex" => codex_session_path(id),
+            _ => return None,
+        }
+        .ok()
+    });
+    let mut activity = log
+        .map(|path| log_activity(&path, &session.cli))
+        .unwrap_or_default();
+    activity.state = session.turn.or(activity.state);
+    (activity != SessionActivity::default()).then_some(activity)
+}
+
+const ACTIVITY_SCAN_BYTES: [u64; 2] = [256 * 1024, 4 * 1024 * 1024];
+const ACTIVITY_CACHE_LOGS: usize = 512;
+
+/// The newest answer in a session log, and for Codex whether its turn is open.
+/// Claude's log cannot tell that: it keeps no mark of a cancelled turn.
+///
+/// The list asks this for every agent every two seconds and logs reach
+/// hundreds of megabytes, so only the end of a log that grew is read, without
+/// the parsed rows `tail_json_lines` keeps for an open chat.
+pub(crate) fn log_activity(path: &FsPath, cli: &str) -> SessionActivity {
+    type Seen = HashMap<PathBuf, (u64, SessionActivity)>;
+    static CACHE: OnceLock<Mutex<Seen>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(len) = fs::metadata(path).map(|meta| meta.len()) else {
+        return SessionActivity::default();
+    };
+    let before = cache.lock().unwrap().get(path).cloned();
+    if let Some((_, activity)) = before.as_ref().filter(|(seen, _)| *seen == len) {
+        return activity.clone();
+    }
+    let mut found = SessionActivity::default();
+    for span in ACTIVITY_SCAN_BYTES {
+        let Ok(scanned) = scan_log_end(path, len, span, cli) else {
+            return SessionActivity::default();
+        };
+        found = scanned;
+        if span >= len || is_complete(&found, cli) {
+            break;
+        }
+    }
+    // A turn ends with a mark near the end of the log, so a tail this long
+    // without one is the output of a turn that is still open.
+    if cli == "codex" && found.state.is_none() && len > ACTIVITY_SCAN_BYTES[1] {
+        found.state = Some(TurnState::Working);
+    }
+    // One long tool result can push the last answer out of reach.
+    if let Some((_, earlier)) = before.filter(|(seen, _)| *seen < len) {
+        found.state = found.state.or(earlier.state);
+        found.answered_at = found.answered_at.or(earlier.answered_at);
+    }
+    let mut cache = cache.lock().unwrap();
+    // Sessions end without telling this cache; a listed one is read again.
+    if cache.len() >= ACTIVITY_CACHE_LOGS {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (len, found.clone()));
+    found
+}
+
+fn is_complete(found: &SessionActivity, cli: &str) -> bool {
+    found.answered_at.is_some() && (cli != "codex" || found.state.is_some())
+}
+
+fn scan_log_end(path: &FsPath, len: u64, span: u64, cli: &str) -> std::io::Result<SessionActivity> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(len.saturating_sub(span)))?;
+    let mut bytes = Vec::new();
+    file.take(span).read_to_end(&mut bytes)?;
+    let mut found = SessionActivity::default();
+    for line in bytes.rsplit(|byte| *byte == b'\n') {
+        // The span can cut the first line, and the CLI can be mid-write.
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if found.state.is_none() && cli == "codex" {
+            found.state = codex_turn_in_flight(std::slice::from_ref(&row)).map(|open| match open {
+                true => TurnState::Working,
+                false => TurnState::Idle,
+            });
+        }
+        if found.answered_at.is_none() && is_answer(&row) {
+            found.answered_at = row
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+        if is_complete(&found, cli) {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// A row in which the agent itself says something to the person.
+fn is_answer(row: &Value) -> bool {
+    let (content, text_kind) = match row.get("type").and_then(Value::as_str) {
+        Some("assistant") if row.get("isSidechain") != Some(&Value::Bool(true)) => {
+            (row.pointer("/message/content"), "text")
+        }
+        Some("response_item")
+            if row.pointer("/payload/role").and_then(Value::as_str) == Some("assistant") =>
+        {
+            (row.pointer("/payload/content"), "output_text")
+        }
+        _ => return false,
+    };
+    content.is_some_and(|content| !content_text(content, &[text_kind]).trim().is_empty())
 }
 
 fn home_dir() -> Result<PathBuf, ApiError> {

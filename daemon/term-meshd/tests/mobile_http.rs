@@ -1958,6 +1958,7 @@ async fn a_pane_running_a_cli_is_chat_capable_even_when_the_record_is_not() {
         "panel-1" => Some(http_mobile::PaneSession {
             cli: "claude".into(),
             session_id: Some("sess-abc".into()),
+            ..http_mobile::PaneSession::default()
         }),
         _ => None,
     });
@@ -2017,6 +2018,7 @@ async fn a_pane_whose_cli_has_no_session_yet_still_offers_chat() {
         Some(http_mobile::PaneSession {
             cli: "claude".into(),
             session_id: None,
+            ..http_mobile::PaneSession::default()
         })
     });
     let h = start_with_resolver(AuthMode::Tailscale, &[LOGIN], Some(resolver)).await;
@@ -2069,6 +2071,7 @@ async fn a_resolved_pane_accepts_a_chat_turn() {
         "panel-3" => Some(http_mobile::PaneSession {
             cli: "claude".into(),
             session_id: Some("sess-xyz".into()),
+            ..http_mobile::PaneSession::default()
         }),
         _ => None,
     });
@@ -2118,6 +2121,7 @@ async fn a_resolved_pane_forwards_interrupt_as_ctrl_c() {
         "panel-4" => Some(http_mobile::PaneSession {
             cli: "claude".into(),
             session_id: Some("sess-int".into()),
+            ..http_mobile::PaneSession::default()
         }),
         _ => None,
     });
@@ -2683,6 +2687,7 @@ async fn a_custom_claude_id_goes_inline_and_never_into_a_draft() {
         Some(http_mobile::PaneSession {
             cli: "claude".into(),
             session_id: None,
+            ..http_mobile::PaneSession::default()
         })
     });
     let h = start_with_resolver(AuthMode::Tailscale, &[LOGIN], Some(resolver)).await;
@@ -2759,6 +2764,7 @@ async fn a_model_change_holds_the_pane_and_releases_it_when_the_menu_never_opens
         Some(http_mobile::PaneSession {
             cli: "codex".into(),
             session_id: None,
+            ..http_mobile::PaneSession::default()
         })
     });
     let h = Arc::new(start_with_resolver(AuthMode::Tailscale, &[LOGIN], Some(resolver)).await);
@@ -2983,6 +2989,7 @@ async fn an_approval_question_is_read_and_answered_only_while_it_is_the_same_one
         Some(http_mobile::PaneSession {
             cli: "codex".into(),
             session_id: None,
+            ..http_mobile::PaneSession::default()
         })
     });
     let h = Arc::new(start_with_resolver(AuthMode::Tailscale, &[LOGIN], Some(resolver)).await);
@@ -3121,4 +3128,156 @@ fn a_claude_turn_is_open_from_its_prompt_to_its_turn_duration() {
     );
     assert_eq!(open(&[&prompt, &interrupted]), Some(false));
     assert_eq!(open(&[&tool_use]), None);
+}
+
+/// A pane that mirrors this daemon's own surface is listed under the app's
+/// panel id, while its CLI is tagged with the surface id.
+#[tokio::test]
+async fn a_listed_pane_says_whether_its_session_is_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let resolver: http_mobile::SessionResolver = Arc::new(|surface_id: &str| {
+        (surface_id == "0a1b").then(|| http_mobile::PaneSession {
+            cli: "claude".into(),
+            turn: Some(http_mobile::TurnState::Working),
+            name: Some("Fix login".into()),
+            ..http_mobile::PaneSession::default()
+        })
+    });
+    let h = start_with_resolver(AuthMode::Tailscale, &[LOGIN], Some(resolver)).await;
+    let mirror = |id: &str, this_host: bool| EnableSpec {
+        agent_cli: "claude".into(),
+        chat_capable: true,
+        remote_pane: true,
+        this_host,
+        origin_surface: "0a1b".into(),
+        ..synced(&app, id, "web")
+    };
+    h.registry.lock().await.sync(
+        &app.path_str(),
+        vec![mirror("here", true), mirror("elsewhere", false)],
+        remote::now_unix(),
+    );
+    let targets = targets_by_id_for(&h).await;
+    assert_eq!(targets["here"]["activity"]["state"], "working");
+    assert_eq!(targets["here"]["session_name"], "Fix login");
+    assert_eq!(
+        targets["elsewhere"]["activity"],
+        Value::Null,
+        "a surface of another host must not match a local id"
+    );
+}
+
+#[test]
+fn a_log_answers_with_the_newest_text_of_the_agent_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claude.jsonl");
+    let said = |at: &str, extra: &str, block: &str| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"{at}"{extra},"message":{{"content":[{block}]}}}}"#
+        ) + "\n"
+    };
+    let text = r#"{"type":"text","text":"hi"}"#;
+    let tool = r#"{"type":"tool_use","id":"t","name":"Bash","input":{}}"#;
+    let mut log = said("2026-12-30T00:01:00.000Z", "", text);
+    log += &said("2026-12-30T00:02:00.000Z", r#","isSidechain":true"#, text);
+    log += &said("2026-12-30T00:03:00.000Z", "", tool);
+    std::fs::write(&path, &log).unwrap();
+    let read = |path: &std::path::Path, cli: &str| http_mobile::log_activity(path, cli);
+    let first = read(&path, "claude");
+    assert_eq!(
+        first.answered_at.as_deref(),
+        Some("2026-12-30T00:01:00.000Z")
+    );
+    assert_eq!(first.state, None);
+
+    // The answer is now further back than any scan reaches.
+    log += &format!(
+        "{{\"type\":\"user\",\"pad\":\"{}\"}}\n",
+        "x".repeat(5 << 20)
+    );
+    std::fs::write(&path, &log).unwrap();
+    assert_eq!(read(&path, "claude"), first);
+
+    log += &said("2026-12-30T00:09:00.000Z", "", text);
+    std::fs::write(&path, &log).unwrap();
+    assert_eq!(
+        read(&path, "claude").answered_at.as_deref(),
+        Some("2026-12-30T00:09:00.000Z")
+    );
+}
+
+#[test]
+fn a_codex_log_keeps_a_long_turn_working_until_it_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout.jsonl");
+    let mut log =
+        String::from("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n");
+    log += &format!("{{\"pad\":\"{}\"}}\n", "x".repeat(1 << 20));
+    log += r#"{"type":"response_item","timestamp":"2026-12-30T00:05:00.000Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"on it"}]}}"#;
+    log += "\n";
+    std::fs::write(&path, &log).unwrap();
+    let open = http_mobile::log_activity(&path, "codex");
+    assert_eq!(open.state, Some(http_mobile::TurnState::Working));
+    assert_eq!(
+        open.answered_at.as_deref(),
+        Some("2026-12-30T00:05:00.000Z")
+    );
+
+    log += "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n";
+    std::fs::write(&path, &log).unwrap();
+    assert_eq!(
+        http_mobile::log_activity(&path, "codex").state,
+        Some(http_mobile::TurnState::Idle)
+    );
+
+    // The next turn's start is further back than any scan reaches.
+    log += "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n";
+    log += &format!("{{\"pad\":\"{}\"}}\n", "x".repeat(5 << 20));
+    std::fs::write(&path, &log).unwrap();
+    assert_eq!(
+        http_mobile::log_activity(&path, "codex").state,
+        Some(http_mobile::TurnState::Working)
+    );
+}
+
+/// The app does not follow the title or directory of a pane that is off
+/// screen, so the list takes both from the surface itself.
+#[tokio::test]
+async fn a_listed_pane_shows_the_surface_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let access: http_mobile::SurfaceAccess = Arc::new(|method: &str, params: &Value| {
+        (method == "surface.describe").then(|| match params["surface_id"].as_str() {
+            Some("0a1b") => Ok(json!({ "title": "\u{25D0} new title", "cwd": "/now" })),
+            Some("bare") => Ok(json!({ "title": null, "cwd": "/now" })),
+            _ => Err("no surface".to_string()),
+        })
+    });
+    let h = start_with_surface_access(AuthMode::Tailscale, &[LOGIN], access).await;
+    let mirror = |id: &str, origin: &str, custom_title: bool| EnableSpec {
+        title: "old title".into(),
+        cwd: "/before".into(),
+        remote_pane: true,
+        this_host: true,
+        origin_surface: origin.into(),
+        custom_title,
+        ..synced(&app, id, "web")
+    };
+    h.registry.lock().await.sync(
+        &app.path_str(),
+        vec![
+            mirror("followed", "0a1b", false),
+            mirror("named", "0a1b", true),
+            mirror("untitled", "bare", false),
+            mirror("gone", "ffff", false),
+        ],
+        remote::now_unix(),
+    );
+    let targets = targets_by_id_for(&h).await;
+    let shown = |id: &str| (targets[id]["title"].clone(), targets[id]["cwd"].clone());
+    assert_eq!(shown("followed"), (json!("new title"), json!("/now")));
+    assert_eq!(shown("named"), (json!("old title"), json!("/now")));
+    assert_eq!(shown("untitled"), (json!("old title"), json!("/now")));
+    assert_eq!(shown("gone"), (json!("old title"), json!("/before")));
 }

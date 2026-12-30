@@ -96,6 +96,12 @@ pub struct Entry {
     /// The mirrored surface is this machine's own daemon's.
     #[serde(default)]
     pub this_host: bool,
+    /// The daemon's own id of the surface a `this_host` pane mirrors.
+    #[serde(default)]
+    pub origin_surface: String,
+    /// Someone typed this title, so the page must not replace it.
+    #[serde(default)]
+    pub custom_title: bool,
     /// Required for `kind = leader`: the team whose durable request board
     /// receives the text. Required for `kind = agent` together with
     /// `agent_name`.
@@ -167,6 +173,12 @@ pub struct EnableSpec {
     /// The mirrored surface is this machine's own daemon's.
     #[serde(default)]
     pub this_host: bool,
+    /// The daemon's own id of the surface a `this_host` pane mirrors.
+    #[serde(default)]
+    pub origin_surface: String,
+    /// Someone typed this title, so the page must not replace it.
+    #[serde(default)]
+    pub custom_title: bool,
     #[serde(default)]
     pub team_name: Option<String>,
     #[serde(default)]
@@ -311,6 +323,7 @@ impl Registry {
             entry.workspace_id = previous.workspace_id;
             entry.workspace_title = previous.workspace_title;
             entry.attention = previous.attention;
+            entry.origin_surface = previous.origin_surface;
             self.entries.insert(entry.surface_id.clone(), entry.clone());
         }
         self.hidden.remove(&entry.surface_id);
@@ -349,6 +362,8 @@ impl Registry {
                 entry.workspace_id = spec.workspace_id;
                 entry.workspace_title = spec.workspace_title;
                 entry.attention = spec.attention;
+                entry.origin_surface = spec.origin_surface;
+                entry.custom_title = spec.custom_title;
                 self.next_seq += 1;
                 self.order.insert(id, self.next_seq);
                 continue;
@@ -371,6 +386,8 @@ impl Registry {
             remote_pane: spec.remote_pane,
             relay_host: spec.relay_host.trim().to_string(),
             this_host: spec.this_host,
+            origin_surface: spec.origin_surface.trim().to_string(),
+            custom_title: spec.custom_title,
             team_name: spec
                 .team_name
                 .map(|t| t.trim().to_string())
