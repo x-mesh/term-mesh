@@ -736,28 +736,27 @@ async fn async_main() -> anyhow::Result<()> {
     // 4b. Mobile remote-control listener (docs/mobile-remote-control.md §4.4).
     // Opt-in via TERM_MESH_MOBILE_ENABLED=1; loopback only; a bad address or
     // auth mode is a visible startup error, not a fallback.
-    let mobile_task: Option<tokio::task::JoinHandle<anyhow::Result<()>>> =
-        if remote::listener_enabled() {
-            match http_mobile::MobileConfig::from_env() {
-                Ok(config) => Some(tokio::spawn(http_mobile::serve(
-                    config,
-                    remote_registry.clone(),
-                    Some(mobile_session_resolver(
-                        pane_tracker.clone(),
-                        usage_tracker.clone(),
-                    )),
-                    Some(mobile_surface_access()),
-                    shutdown_rx.clone(),
-                ))),
-                Err(e) => {
-                    tracing::error!("mobile listener not started: {e}");
-                    None
-                }
-            }
-        } else {
-            tracing::info!("mobile listener disabled (set TERM_MESH_MOBILE_ENABLED=1 to enable)");
-            None
+    // `remote.configure` changes it later without a restart.
+    let mobile_listener = std::sync::Arc::new(http_mobile::ListenerControl::new(
+        remote_registry.clone(),
+        Some(mobile_session_resolver(
+            pane_tracker.clone(),
+            usage_tracker.clone(),
+        )),
+        Some(mobile_surface_access()),
+        shutdown_rx.clone(),
+    ));
+    if remote::listener_enabled() {
+        let started = match http_mobile::MobileConfig::from_env() {
+            Ok(config) => mobile_listener.apply(Some(config)).await,
+            Err(e) => Err(e),
         };
+        if let Err(e) = started {
+            tracing::error!("mobile listener not started: {e}");
+        }
+    } else {
+        tracing::info!("mobile listener disabled (set TERM_MESH_MOBILE_ENABLED=1 to enable)");
+    }
 
     // 5a. Peer federation server (opt-in via TERMMESH_PEER_SOCKET).
     let (peer_started_tx, peer_started_rx) = tokio::sync::watch::channel(false);
@@ -829,6 +828,7 @@ async fn async_main() -> anyhow::Result<()> {
         watch_runner_for_serve,
         watch_sink_for_serve,
         remote_registry.clone(),
+        mobile_listener.clone(),
         pane_tracker,
         runtime_owner,
         shutdown_rx,
@@ -990,9 +990,7 @@ async fn async_main() -> anyhow::Result<()> {
     // observed), so only the remaining servers are joined here.
     shutdown::step(shutdown::STEP_SERVERS, SERVER_JOIN_LIMIT, async {
         let _ = http_task.await;
-        if let Some(t) = mobile_task {
-            let _ = t.await;
-        }
+        mobile_listener.join().await;
         if !peer_task_finished {
             if let Some(t) = peer_task {
                 let _ = t.await;

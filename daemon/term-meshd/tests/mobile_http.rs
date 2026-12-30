@@ -2160,45 +2160,78 @@ async fn a_resolved_pane_forwards_interrupt_as_ctrl_c() {
 }
 
 #[tokio::test]
-async fn listener_serving_reports_whether_the_bind_held() {
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let config = MobileConfig {
-        addr: taken.local_addr().unwrap(),
+async fn listener_control_binds_moves_and_stops() {
+    let config = |addr| MobileConfig {
+        addr,
         auth: AuthMode::Loopback,
         allowed_logins: BTreeSet::new(),
     };
-    let (_tx, rx) = watch::channel(false);
-    assert!(
-        http_mobile::serve(config, remote::new_registry(), None, None, rx)
-            .await
-            .is_err()
-    );
+    let free = || {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap()
+    };
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (tx, rx) = watch::channel(false);
+    let control = http_mobile::ListenerControl::new(remote::new_registry(), None, None, rx);
+
+    let error = control
+        .apply(Some(config(taken.local_addr().unwrap())))
+        .await
+        .unwrap_err();
+    assert!(error.contains("could not bind"), "{error}");
+    assert!(remote::listener_enabled());
     assert!(!remote::listener_serving());
 
-    let config = MobileConfig {
-        addr: "127.0.0.1:0".parse().unwrap(),
-        auth: AuthMode::Loopback,
-        allowed_logins: BTreeSet::new(),
-    };
-    let (tx, rx) = watch::channel(false);
-    let task = tokio::spawn(http_mobile::serve(
-        config,
-        remote::new_registry(),
-        None,
-        None,
-        rx,
-    ));
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !remote::listener_serving() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "listener never reported serving"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    tx.send(true).unwrap();
-    task.await.unwrap().unwrap();
+    let first = free();
+    control.apply(Some(config(first))).await.unwrap();
+    assert!(remote::listener_serving());
+    assert_eq!(http(first, "GET", "/", &[], None).await.status, 200);
+
+    let second = free();
+    control.apply(Some(config(second))).await.unwrap();
+    assert!(TcpStream::connect(first).await.is_err());
+    assert_eq!(http(second, "GET", "/", &[], None).await.status, 200);
+
+    control.apply(None).await.unwrap();
+    assert!(!remote::listener_enabled());
     assert!(!remote::listener_serving());
+    assert!(TcpStream::connect(second).await.is_err());
+
+    // The port it just left is free to take again.
+    control.apply(Some(config(second))).await.unwrap();
+    tx.send(true).unwrap();
+    control.join().await;
+    assert!(!remote::listener_serving());
+}
+
+/// A phone keeps its connection open between polls, so new settings must
+/// reach it there and not only on the next connection.
+#[tokio::test]
+async fn new_logins_apply_to_a_connection_already_open() {
+    let config = |login: &str| MobileConfig {
+        addr: "127.0.0.1:0".parse().unwrap(),
+        auth: AuthMode::Tailscale,
+        allowed_logins: parse_logins(Some(login)),
+    };
+    let state = http_mobile::new_state(config(LOGIN), remote::new_registry(), None, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stream = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (_tx, rx) = watch::channel(false);
+    tokio::spawn(http_mobile::serve_listener(listener, state.clone(), rx));
+    let mut ask = async || {
+        let request = format!(
+            "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nTailscale-User-Login: {LOGIN}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = vec![0; 4096];
+        let read = stream.read(&mut reply).await.unwrap();
+        String::from_utf8_lossy(&reply[..read]).into_owned()
+    };
+    assert!(ask().await.starts_with("HTTP/1.1 200"));
+    state.set_config(config("someone-else@example.com"));
+    assert!(ask().await.starts_with("HTTP/1.1 403"));
 }
 
 #[test]

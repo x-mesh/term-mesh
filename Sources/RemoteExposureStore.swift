@@ -278,18 +278,22 @@ final class RemoteExposureStore: ObservableObject {
 
 extension RemoteExposureStore {
     /// What `remote.status` reports about the listener of the daemon that
-    /// answers now. `enabled` is the environment the daemon started with, not
+    /// answers now. `enabled` is the setting the daemon has, not
     /// proof that its bind succeeded. `serving` says whether the bind held, and
     /// is nil from a daemon too old to report it.
     struct MobileListenerState: Equatable, Sendable {
         let enabled: Bool
         let addr: String?
         let serving: Bool?
+        /// Whether `remote.configure` can change the listener while the daemon
+        /// runs. False from a daemon too old to have it.
+        let configurable: Bool
 
-        init(enabled: Bool, addr: String?, serving: Bool? = nil) {
+        init(enabled: Bool, addr: String?, serving: Bool? = nil, configurable: Bool = false) {
             self.enabled = enabled
             self.addr = addr
             self.serving = serving
+            self.configurable = configurable
         }
     }
 
@@ -310,8 +314,35 @@ extension RemoteExposureStore {
         return MobileListenerState(
             enabled: enabled,
             addr: object["listener_addr"] as? String,
-            serving: object["listener_serving"] as? Bool
+            serving: object["listener_serving"] as? Bool,
+            configurable: object["listener_configurable"] as? Bool ?? false
         )
+    }
+
+    enum MobileListenerApplyOutcome: Equatable, Sendable {
+        case applied
+        /// The daemon has the call but did not take the settings.
+        case refused
+        /// Only a restart can apply the settings: the daemon is too old to
+        /// change its listener, or is not running.
+        case needsRestart
+    }
+
+    /// Give the running daemon the listener `expected` describes, nil for off,
+    /// without ending the shells it runs. Blocks for the daemon's answer.
+    nonisolated static func applyMobileListener(
+        expected: [String: String]?,
+        to daemon: (any DaemonService)?
+    ) -> MobileListenerApplyOutcome {
+        let reported = listenerState(fromStatusReply: daemon?.rpcCallRaw(method: "remote.status", params: [:]))
+        guard let daemon, reported?.configurable == true else { return .needsRestart }
+        var params: [String: Any] = ["enabled": expected != nil]
+        if let expected {
+            params["addr"] = expected["TERM_MESH_MOBILE_ADDR"] ?? ""
+            params["auth"] = expected["TERM_MESH_MOBILE_AUTH"] ?? ""
+            params["allowed_logins"] = expected["TERM_MESH_MOBILE_ALLOWED_LOGINS"] ?? ""
+        }
+        return daemon.rpcCallRaw(method: "remote.configure", params: params) == nil ? .refused : .applied
     }
 
     /// `expected` is the environment this app would hand a daemon it spawns,

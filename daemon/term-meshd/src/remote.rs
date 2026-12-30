@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
 
@@ -32,6 +32,8 @@ pub const MAX_SURFACE_ID_BYTES: usize = 128;
 pub const DEFAULT_LISTENER_ADDR: &str = "127.0.0.1:9877";
 pub const ENV_LISTENER_ENABLED: &str = "TERM_MESH_MOBILE_ENABLED";
 pub const ENV_LISTENER_ADDR: &str = "TERM_MESH_MOBILE_ADDR";
+pub const ENV_AUTH_MODE: &str = "TERM_MESH_MOBILE_AUTH";
+pub const ENV_ALLOWED_LOGINS: &str = "TERM_MESH_MOBILE_ALLOWED_LOGINS";
 
 /// What the mobile page is allowed to do with the target.
 ///
@@ -520,17 +522,65 @@ pub fn app_socket_alive(entry: &Entry) -> bool {
     }
 }
 
-/// `TERM_MESH_MOBILE_ENABLED=1|true` turns the listener on. Anything else,
-/// including unset, leaves it off: exposure is opt-in.
+/// The listener settings applied while this daemon runs. They replace the
+/// environment it started with, which a running process cannot change safely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenerSettings {
+    pub enabled: bool,
+    pub addr: SocketAddr,
+    pub auth: &'static str,
+    pub allowed_logins: String,
+}
+
+static APPLIED_SETTINGS: RwLock<Option<ListenerSettings>> = RwLock::new(None);
+
+pub fn set_applied_settings(settings: ListenerSettings) {
+    *APPLIED_SETTINGS.write().unwrap() = Some(settings);
+}
+
+fn applied_settings() -> Option<ListenerSettings> {
+    APPLIED_SETTINGS.read().unwrap().clone()
+}
+
+/// The environment that gives a replacement of this daemon the listener it
+/// has now. Empty when the environment it started with still says so.
+pub fn applied_environment() -> Vec<(&'static str, String)> {
+    let Some(settings) = applied_settings() else {
+        return Vec::new();
+    };
+    vec![
+        (
+            ENV_LISTENER_ENABLED,
+            if settings.enabled { "1" } else { "0" }.to_string(),
+        ),
+        (ENV_LISTENER_ADDR, settings.addr.to_string()),
+        (ENV_AUTH_MODE, settings.auth.to_string()),
+        (ENV_ALLOWED_LOGINS, settings.allowed_logins),
+    ]
+}
+
+/// Whether the listener is meant to be on. `TERM_MESH_MOBILE_ENABLED=1|true`
+/// turns it on at start; anything else, including unset, leaves it off:
+/// exposure is opt-in.
 pub fn listener_enabled() -> bool {
-    std::env::var(ENV_LISTENER_ENABLED)
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    match applied_settings() {
+        Some(settings) => settings.enabled,
+        None => std::env::var(ENV_LISTENER_ENABLED)
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false),
+    }
 }
 
 /// Bind address for the listener. Only loopback is accepted: the tailnet
 /// reaches it through Tailscale Serve, never directly.
 pub fn listener_addr() -> Result<SocketAddr, String> {
+    match applied_settings() {
+        Some(settings) => Ok(settings.addr),
+        None => listener_addr_from_env(),
+    }
+}
+
+pub fn listener_addr_from_env() -> Result<SocketAddr, String> {
     let raw = std::env::var(ENV_LISTENER_ADDR)
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -554,7 +604,7 @@ pub fn parse_loopback_addr(raw: &str) -> Result<SocketAddr, String> {
 static LISTENERS_SERVING: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether a mobile listener holds its bound socket now. `listener_enabled`
-/// reports only the environment, which stays on when the bind fails.
+/// reports only the settings, which stay on when the bind fails.
 pub fn listener_serving() -> bool {
     LISTENERS_SERVING.load(Ordering::SeqCst) > 0
 }

@@ -293,8 +293,9 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
 
     /// An adopted daemon keeps the listener environment it was started with:
     /// a daemon an untagged DEV build spawned ran without the production
-    /// listener for hours while Settings showed it on. Only a restart applies
-    /// the settings, and that ends live sessions, so this warns instead.
+    /// listener for hours while Settings showed it on. This warns and does not
+    /// apply them: a DEV build has settings of its own and must not change the
+    /// listener of a daemon it merely adopted.
     private func warnIfAdoptedMobileListenerDiffersFromSettings() {
         telemetryQueue.async { [weak self] in
             guard let self else { return }
@@ -302,7 +303,7 @@ final class TermMeshDaemon: ObservableObject, @unchecked Sendable {
             let reported = RemoteExposureStore.listenerState(
                 fromStatusReply: self.rpcCallRaw(method: "remote.status", params: [:], timeout: 2)
             )
-            let apply = "restart the daemon from Settings > Mobile Remote Control to apply the settings"
+            let apply = "apply the settings from Settings > Mobile Remote Control"
             guard let reported else {
                 if expected != nil {
                     RemoteWorkLog.warningOffMain(

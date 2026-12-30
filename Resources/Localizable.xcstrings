@@ -3971,6 +3971,21 @@
         "ko": { "stringUnit": { "state": "translated", "value": "\"%@\"의 term-mesh 데몬을 재시작할까요?" } }
       }
     },
+    "Apply Settings": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "설정 적용" } }
+      }
+    },
+    "Mobile Settings Not Applied": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "모바일 설정이 적용되지 않음" } }
+      }
+    },
+    "The background service did not accept these settings and keeps the earlier ones. Another copy of term-mesh may own it.": {
+      "localizations": {
+        "ko": { "stringUnit": { "state": "translated", "value": "백그라운드 서비스가 이 설정을 받지 않아 이전 설정을 유지합니다. 다른 term-mesh 앱이 이 서비스를 쓰고 있을 수 있습니다." } }
+      }
+    },
     "Restart Daemon": {
       "localizations": {
         "ko": { "stringUnit": { "state": "translated", "value": "데몬 재시작" } }
@@ -4241,12 +4256,12 @@
         }
       }
     },
-    "Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve; the daemon restarts when the connection settings change.": {
+    "Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve. Changes to these settings apply at once and keep your shells running.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "모바일에 표시한 패널만 이 Mac의 내부 주소로 열 수 있습니다. 휴대폰은 Tailscale Serve로 연결하며, 연결 설정을 바꾸면 백그라운드 서비스가 다시 시작됩니다."
+            "value": "모바일에 표시한 패널만 이 Mac의 내부 주소로 열 수 있습니다. 휴대폰은 Tailscale Serve로 연결합니다. 이 설정을 바꾸면 실행 중인 셸을 유지한 채 바로 적용됩니다."
           }
         }
       }
@@ -8724,42 +8739,42 @@
         }
       }
     },
-    "The background service could not start its mobile listener at %@. Another process may be using the port; see the daemon log. Restart the daemon to try again. Restarting ends the sessions this daemon runs.": {
+    "The background service could not start its mobile listener at %@. Another process may be using the port; see the daemon log.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "백그라운드 서비스가 %@에서 모바일 연결을 받지 못했습니다. 다른 프로세스가 포트를 쓰고 있을 수 있으니 데몬 로그를 확인하세요. 데몬을 재시작하면 다시 시도하고, 이 데몬에서 진행 중인 세션은 끝납니다."
+            "value": "백그라운드 서비스가 %@에서 모바일 연결을 받지 못했습니다. 다른 프로세스가 포트를 쓰고 있을 수 있으니 데몬 로그를 확인하세요."
           }
         }
       }
     },
-    "The background service has no mobile listener, but these settings expect one at %@. Restart the daemon to apply the settings. Restarting ends the sessions this daemon runs.": {
+    "The background service has no mobile listener, but these settings expect one at %@.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "백그라운드 서비스에 모바일 연결이 없지만, 이 설정은 %@에서 연결을 받도록 되어 있습니다. 데몬을 재시작하면 설정이 적용되고, 이 데몬에서 진행 중인 세션은 끝납니다."
+            "value": "백그라운드 서비스에 모바일 연결이 없지만, 이 설정은 %@에서 연결을 받도록 되어 있습니다."
           }
         }
       }
     },
-    "The background service still accepts mobile connections at %@ although these settings turn them off. Restart the daemon to apply the settings. Restarting ends the sessions this daemon runs.": {
+    "The background service still accepts mobile connections at %@ although these settings turn them off.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "이 설정은 모바일 연결을 끄도록 되어 있지만, 백그라운드 서비스는 %@에서 계속 연결을 받습니다. 데몬을 재시작하면 설정이 적용되고, 이 데몬에서 진행 중인 세션은 끝납니다."
+            "value": "이 설정은 모바일 연결을 끄도록 되어 있지만, 백그라운드 서비스는 %@에서 계속 연결을 받습니다."
           }
         }
       }
     },
-    "The background service accepts mobile connections at %@, but these settings expect %@. Restart the daemon to apply the settings. Restarting ends the sessions this daemon runs.": {
+    "The background service accepts mobile connections at %@, but these settings expect %@.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "백그라운드 서비스는 %@에서 모바일 연결을 받지만, 이 설정의 주소는 %@입니다. 데몬을 재시작하면 설정이 적용되고, 이 데몬에서 진행 중인 세션은 끝납니다."
+            "value": "백그라운드 서비스는 %@에서 모바일 연결을 받지만, 이 설정의 주소는 %@입니다."
           }
         }
       }

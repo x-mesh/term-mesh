@@ -644,6 +644,9 @@ pub async fn replace_image(
             if let Some(pid) = owner_pid {
                 extra.push(("TERMMESH_OWNER_PID", pid.to_string().into()));
             }
+            for (name, value) in crate::remote::applied_environment() {
+                extra.push((name, value.into()));
+            }
             let parked = parked_teams();
             if !parked.is_empty() {
                 extra.push((PARKED_TEAMS_ENV, encode_parked_teams(&parked).into()));

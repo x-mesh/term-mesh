@@ -32,7 +32,7 @@ use std::path::{Path as FsPath, PathBuf};
 #[path = "../../question_store.rs"]
 pub(crate) mod question_store;
 use std::sync::OnceLock;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -46,8 +46,7 @@ pub(crate) mod cli_path;
 mod mobile_model;
 use mobile_model::{DriveError, PaneDriver};
 
-pub const ENV_AUTH_MODE: &str = "TERM_MESH_MOBILE_AUTH";
-pub const ENV_ALLOWED_LOGINS: &str = "TERM_MESH_MOBILE_ALLOWED_LOGINS";
+pub use crate::remote::{ENV_ALLOWED_LOGINS, ENV_AUTH_MODE};
 /// Header Tailscale Serve adds to requests from tailnet users (KB 1312).
 /// Absent for tagged devices and Funnel traffic, so absence means "deny".
 pub const TAILSCALE_LOGIN_HEADER: &str = "tailscale-user-login";
@@ -111,6 +110,17 @@ impl AuthMode {
             AuthMode::Tailscale => "tailscale",
         }
     }
+
+    /// Unset means `tailscale`; an unknown mode is an error, never a fallback.
+    pub fn parse(raw: Option<&str>) -> Result<Self, String> {
+        match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("" | "tailscale") => Ok(AuthMode::Tailscale),
+            Some("loopback") => Ok(AuthMode::Loopback),
+            Some(other) => Err(format!(
+                "{ENV_AUTH_MODE}={other:?} is not one of loopback|tailscale"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,26 +135,10 @@ impl MobileConfig {
     /// Read the listener configuration from the environment. Errors are fatal
     /// for the listener (it does not start) and are logged by the caller.
     pub fn from_env() -> Result<Self, String> {
-        let addr = remote::listener_addr()?;
-        let auth = match std::env::var(ENV_AUTH_MODE)
-            .ok()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .filter(|v| !v.is_empty())
-            .as_deref()
-        {
-            None | Some("tailscale") => AuthMode::Tailscale,
-            Some("loopback") => AuthMode::Loopback,
-            Some(other) => {
-                return Err(format!(
-                    "{ENV_AUTH_MODE}={other:?} is not one of loopback|tailscale"
-                ))
-            }
-        };
-        let allowed_logins = parse_logins(std::env::var(ENV_ALLOWED_LOGINS).ok().as_deref());
         Ok(Self {
-            addr,
-            auth,
-            allowed_logins,
+            addr: remote::listener_addr_from_env()?,
+            auth: AuthMode::parse(std::env::var(ENV_AUTH_MODE).ok().as_deref())?,
+            allowed_logins: parse_logins(std::env::var(ENV_ALLOWED_LOGINS).ok().as_deref()),
         })
     }
 }
@@ -208,7 +202,8 @@ pub type SessionResolver = Arc<dyn Fn(&str) -> Option<PaneSession> + Send + Sync
 pub type SurfaceAccess = Arc<dyn Fn(&str, &Value) -> Option<Result<Value, String>> + Send + Sync>;
 
 pub struct MobileState {
-    pub config: MobileConfig,
+    /// Read for every request, so a change reaches the connections already open.
+    config: RwLock<MobileConfig>,
     pub registry: SharedRegistry,
     /// None in tests and wherever the daemon cannot correlate panes, which
     /// leaves the record's own answer standing.
@@ -239,6 +234,21 @@ impl Drop for ModelLock<'_> {
 }
 
 impl MobileState {
+    fn config(&self) -> MobileConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    pub fn set_config(&self, config: MobileConfig) {
+        *self.config.write().unwrap() = config;
+    }
+
+    /// Refuses every request, also on connections that outlive the listener.
+    fn refuse_everyone(&self) {
+        let mut config = self.config.write().unwrap();
+        config.auth = AuthMode::Tailscale;
+        config.allowed_logins.clear();
+    }
+
     fn lock_model(&self, surface_id: &str) -> Result<ModelLock<'_>, ApiError> {
         if !self
             .model_busy
@@ -342,7 +352,7 @@ pub fn new_state(
     surface_access: Option<SurfaceAccess>,
 ) -> SharedState {
     Arc::new(MobileState {
-        config,
+        config: RwLock::new(config),
         registry,
         session_resolver,
         surface_access,
@@ -351,56 +361,167 @@ pub fn new_state(
     })
 }
 
-/// Start the listener from the environment. Refuses to bind anything that is
-/// not loopback (the config parser already rejects it).
-pub async fn serve(
-    config: MobileConfig,
-    registry: SharedRegistry,
-    session_resolver: Option<SessionResolver>,
-    surface_access: Option<SurfaceAccess>,
-    shutdown_rx: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(config.addr).await?;
-    let _serving = crate::remote::ListenerServing::begin();
-    serve_listener(
-        listener,
-        new_state(config, registry, session_resolver, surface_access),
-        shutdown_rx,
-    )
-    .await
+/// How long a listener that is being turned off may finish its requests.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+
+struct RunningListener {
+    addr: SocketAddr,
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
-/// Serve on an already-bound listener (tests bind `127.0.0.1:0`).
-pub async fn serve_listener(
-    listener: TcpListener,
+/// Turns the mobile listener on and off and changes its settings while the
+/// daemon runs, so none of that has to end the shells the daemon owns.
+pub struct ListenerControl {
     state: SharedState,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> anyhow::Result<()> {
-    let addr = listener.local_addr()?;
-    match state.config.auth {
+    shutdown_rx: watch::Receiver<bool>,
+    running: tokio::sync::Mutex<Option<RunningListener>>,
+}
+
+impl ListenerControl {
+    pub fn new(
+        registry: SharedRegistry,
+        session_resolver: Option<SessionResolver>,
+        surface_access: Option<SurfaceAccess>,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Self {
+        let nobody = MobileConfig {
+            addr: remote::DEFAULT_LISTENER_ADDR
+                .parse()
+                .expect("the default listener address parses"),
+            auth: AuthMode::Tailscale,
+            allowed_logins: BTreeSet::new(),
+        };
+        Self {
+            state: new_state(nobody, registry, session_resolver, surface_access),
+            shutdown_rx,
+            running: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Serve with `config`, or stop serving for `None`. A failed bind leaves
+    /// the listener on but not serving, which is what `remote.status` reports.
+    pub async fn apply(&self, config: Option<MobileConfig>) -> Result<(), String> {
+        let mut running = self.running.lock().await;
+        let shown = config.clone().unwrap_or_else(|| self.state.config());
+        remote::set_applied_settings(remote::ListenerSettings {
+            enabled: config.is_some(),
+            addr: shown.addr,
+            auth: shown.auth.as_str(),
+            allowed_logins: shown
+                .allowed_logins
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
+        });
+        if let Some(config) = &config {
+            let same_socket = running
+                .as_ref()
+                .is_some_and(|now| now.addr == config.addr && !now.task.is_finished());
+            if same_socket {
+                log_access(config);
+                self.state.set_config(config.clone());
+                return Ok(());
+            }
+        }
+        self.state.refuse_everyone();
+        if let Some(old) = running.take() {
+            stop_listener(old).await;
+        }
+        let Some(config) = config else {
+            return Ok(());
+        };
+        let addr = config.addr;
+        let listener = TcpListener::bind(addr)
+            .await
+            .map_err(|e| format!("mobile listener could not bind {addr}: {e}"))?;
+        self.state.set_config(config);
+        let (stop, mut stop_rx) = watch::channel(false);
+        let mut shutdown_rx = self.shutdown_rx.clone();
+        let state = self.state.clone();
+        let serving = remote::ListenerServing::begin();
+        let task = tokio::spawn(async move {
+            let _serving = serving;
+            serve_until(listener, state, async move {
+                tokio::select! {
+                    _ = stop_rx.changed() => {}
+                    _ = shutdown_rx.changed() => {}
+                }
+            })
+            .await
+        });
+        *running = Some(RunningListener { addr, stop, task });
+        Ok(())
+    }
+
+    /// Wait for the listener to end after the daemon's shutdown signal.
+    pub async fn join(&self) {
+        if let Some(old) = self.running.lock().await.take() {
+            let _ = old.task.await;
+        }
+    }
+}
+
+async fn stop_listener(mut old: RunningListener) {
+    let _ = old.stop.send(true);
+    if tokio::time::timeout(STOP_LIMIT, &mut old.task)
+        .await
+        .is_err()
+    {
+        old.task.abort();
+        let _ = old.task.await;
+    }
+}
+
+fn log_access(config: &MobileConfig) {
+    let addr = config.addr;
+    match config.auth {
         AuthMode::Loopback => tracing::warn!(
             "mobile listener on http://{addr} with {ENV_AUTH_MODE}=loopback: every loopback client passes (development only)"
         ),
         AuthMode::Tailscale => tracing::info!(
             "mobile listener on http://{addr} (auth=tailscale, {} allowed login(s))",
-            state.config.allowed_logins.len()
+            config.allowed_logins.len()
         ),
     }
-    if state.config.auth == AuthMode::Tailscale && state.config.allowed_logins.is_empty() {
+    if config.auth == AuthMode::Tailscale && config.allowed_logins.is_empty() {
         tracing::warn!(
             "mobile listener: {ENV_ALLOWED_LOGINS} is empty, every request will be refused"
         );
     }
+}
+
+async fn serve_until(
+    listener: TcpListener,
+    state: SharedState,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    log_access(&state.config());
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        let _ = shutdown_rx.changed().await;
+        stop.await;
         tracing::info!("mobile listener shutting down");
     })
     .await?;
     Ok(())
+}
+
+/// Serve on an already-bound listener (tests bind `127.0.0.1:0`).
+#[cfg(test)]
+#[allow(dead_code)]
+pub async fn serve_listener(
+    listener: TcpListener,
+    state: SharedState,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    serve_until(listener, state, async move {
+        let _ = shutdown_rx.changed().await;
+    })
+    .await
 }
 
 pub fn router(state: SharedState) -> Router {
@@ -477,7 +598,8 @@ async fn auth_middleware(
         return ApiError::forbidden("not_loopback", "only loopback peers are accepted")
             .into_response();
     }
-    let caller = match state.config.auth {
+    let config = state.config();
+    let caller = match config.auth {
         AuthMode::Loopback => Caller(format!("loopback:{}", peer.ip())),
         AuthMode::Tailscale => {
             let login = req
@@ -494,7 +616,7 @@ async fn auth_middleware(
                     )
                     .into_response()
                 }
-                Some(login) if state.config.allowed_logins.contains(&login) => Caller(login),
+                Some(login) if config.allowed_logins.contains(&login) => Caller(login),
                 Some(_) => {
                     return ApiError::forbidden("login_not_allowed", "this tailnet login is not allowed")
                         .into_response()
@@ -631,11 +753,12 @@ async fn not_found_handler() -> Response {
 // ── API ─────────────────────────────────────────────────────────────────
 
 async fn health_handler(State(state): State<SharedState>) -> Response {
+    let config = state.config();
     Json(json!({
         "ok": true,
-        "auth_mode": state.config.auth.as_str(),
+        "auth_mode": config.auth.as_str(),
         "version": env!("CARGO_PKG_VERSION"),
-        "listener": state.config.addr.to_string(),
+        "listener": config.addr.to_string(),
         // A tagged Debug app runs beside the installed one with an identical
         // page; the tag is how a viewer tells which app they reached.
         "tag": std::env::var("TERMMESH_TAG").ok().filter(|tag| !tag.is_empty()),
