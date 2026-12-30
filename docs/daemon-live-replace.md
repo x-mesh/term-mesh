@@ -233,6 +233,22 @@ seconds. A closed pipe does not always stop an agent child, and no daemon
 can reach it after this point. The new image does the same when it has no
 peer server, or when it cannot adopt one agent surface.
 
+### If the new image cannot open the session database
+
+The agent session database keeps agent sessions, tasks, and messages. Shells
+do not need it. If the daemon cannot open the database, it writes an error to
+the log and continues without the database. This applies to each daemon start,
+also to a replacement.
+
+- The shells and the agent surfaces continue to run.
+- The `agent.*`, `task.*`, `message.*`, and `gc.*` methods refuse with the
+  reason. The periodic disk cleanup does not run, because the database tells
+  it which worktrees are in use.
+- `daemon.status` reports `unavailable` and the reason in
+  `subsystems.agents`.
+- The daemon does not change the database file. The daemon opens the database
+  again only when it starts again or when `daemon.replace` runs again.
+
 ## Limits
 
 - A daemon older than `daemon.replace` cannot update in place. The app

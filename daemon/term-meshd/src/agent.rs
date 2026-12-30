@@ -320,6 +320,9 @@ pub struct MessageAckParams {
 
 pub struct AgentSessionManager {
     inner: Mutex<Inner>,
+    /// Why the database could not be opened, when this manager stands in for
+    /// one that could not.
+    unavailable: Option<String>,
 }
 
 struct Inner {
@@ -406,7 +409,47 @@ impl AgentSessionManager {
             std::fs::create_dir_all(parent)?;
         }
 
-        let db = Connection::open(&db_path)?;
+        Self::from_connection(Connection::open(&db_path)?)
+    }
+
+    /// `new`, or an empty stand-in when the database cannot be opened. The
+    /// daemon owns shells that need no database, and exiting here would end
+    /// every one a live replacement had just handed over. The stand-in is
+    /// read-only, so nothing is accepted that would be gone at the next start.
+    pub fn open_or_unavailable(db_path: PathBuf) -> Self {
+        let shown = db_path.display().to_string();
+        let error = match Self::new(db_path) {
+            Ok(manager) => return manager,
+            Err(error) => error,
+        };
+        tracing::error!(
+            "agent session database {shown} is unavailable ({error:#}); \
+             shells keep running, agent sessions and tasks are off until the daemon starts again"
+        );
+        let mut manager = Connection::open_in_memory()
+            .map_err(anyhow::Error::from)
+            .and_then(Self::from_connection)
+            .expect("an empty in-memory SQLite database opens");
+        manager
+            .inner
+            .get_mut()
+            .unwrap()
+            .db
+            .execute_batch("PRAGMA query_only=ON;")
+            .expect("query_only is a connection flag");
+        manager.unavailable = Some(format!(
+            "the agent session database is unavailable: {error:#}"
+        ));
+        manager
+    }
+
+    /// Why sessions, tasks, and messages cannot be read or written. `None`
+    /// when the database is open.
+    pub fn unavailable(&self) -> Option<&str> {
+        self.unavailable.as_deref()
+    }
+
+    fn from_connection(db: Connection) -> anyhow::Result<Self> {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
 
         // Phase 1 tables
@@ -628,6 +671,7 @@ impl AgentSessionManager {
                 sessions,
                 pending_inputs: HashMap::new(),
             }),
+            unavailable: None,
         })
     }
 
@@ -637,6 +681,10 @@ impl AgentSessionManager {
         params: SpawnParams,
         watcher: &WatcherHandle,
     ) -> Result<Vec<AgentSession>, String> {
+        // Before the worktree, which would be left behind with no record.
+        if let Some(reason) = self.unavailable() {
+            return Err(reason.to_string());
+        }
         let mut results = Vec::with_capacity(params.count);
 
         for i in 0..params.count {
@@ -2218,6 +2266,62 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 5);
+    }
+
+    /// Each way the file at the path has failed to be a usable database.
+    #[tokio::test]
+    async fn an_unusable_database_leaves_a_read_only_stand_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join("directory.db");
+        std::fs::create_dir(&directory).unwrap();
+        let garbage = dir.path().join("garbage.db");
+        std::fs::write(&garbage, vec![b'x'; 8192]).unwrap();
+        let other_schema = dir.path().join("schema.db");
+        Connection::open(&other_schema)
+            .unwrap()
+            .execute_batch("CREATE TABLE agent_sessions (id TEXT PRIMARY KEY)")
+            .unwrap();
+        let locked = dir.path().join("locked.db");
+        let holder = Connection::open(&locked).unwrap();
+        holder
+            .execute_batch("CREATE TABLE held (id TEXT); BEGIN EXCLUSIVE")
+            .unwrap();
+        let parent_is_a_file = garbage.join("agents.db");
+
+        for path in [directory, garbage, other_schema, locked, parent_is_a_file] {
+            assert!(AgentSessionManager::new(path.clone()).is_err(), "{path:?}");
+            let mgr = AgentSessionManager::open_or_unavailable(path.clone());
+            let reason = mgr.unavailable().expect("a reason");
+            assert!(
+                reason.contains("agent session database is unavailable"),
+                "{reason}"
+            );
+            assert!(mgr.list(true).is_empty());
+            mgr.prune_old_data(0);
+            let created = mgr.task_create(TaskCreateParams {
+                title: "lost at the next start".into(),
+                description: None,
+                priority: None,
+                created_by: None,
+                deps: None,
+                fix_budget: None,
+                worktree_policy: None,
+            });
+            assert!(created.is_err(), "{path:?}");
+            let repo = dir.path().join("repo");
+            let spawned = mgr.spawn(
+                serde_json::from_value(serde_json::json!({"repo_path": repo})).unwrap(),
+                &crate::watcher::start_watcher(),
+            );
+            assert_eq!(spawned.err().as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn a_usable_database_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = AgentSessionManager::open_or_unavailable(dir.path().join("agents.db"));
+        assert_eq!(mgr.unavailable(), None);
     }
 
     #[test]

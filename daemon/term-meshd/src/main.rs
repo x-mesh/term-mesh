@@ -434,11 +434,12 @@ async fn async_main() -> anyhow::Result<()> {
 
     // Agent session manager (F-06)
     let agent_db_path = agent::default_db_path();
-    let agent_manager = Arc::new(
-        agent::AgentSessionManager::new(agent_db_path)
-            .expect("failed to initialize agent session DB"),
-    );
-    tracing::info!("agent session manager initialized");
+    let agent_manager = Arc::new(agent::AgentSessionManager::open_or_unavailable(
+        agent_db_path,
+    ));
+    if agent_manager.unavailable().is_none() {
+        tracing::info!("agent session manager initialized");
+    }
     agent_manager.watch_worktrees(&watcher_handle);
 
     // Wave 1 D5: startup sweep — force-block any `assigned` tasks older than
@@ -1018,6 +1019,11 @@ fn periodic_gc_pass(
     paths: &gc::GcPaths,
     sweep: impl FnOnce(&gc::GcPaths, &gc::GcRefs) -> Result<gc::SweepSummary, String>,
 ) {
+    // The database names what is in use; without it everything looks unused.
+    if let Some(reason) = manager.unavailable() {
+        tracing::warn!("gc sweep skipped: {reason}");
+        return;
+    }
     let refs = gc::GcRefs {
         active_session_worktrees: manager.active_worktree_paths(),
         active_task_worktrees: manager.active_task_worktree_paths(),
@@ -1072,6 +1078,16 @@ mod periodic_gc_tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn no_sweep_runs_without_the_session_database() {
+        let temp = tempfile::tempdir().unwrap();
+        // A directory is not a database.
+        let manager = agent::AgentSessionManager::open_or_unavailable(temp.path().into());
+        periodic_gc_pass(&manager, &gc::GcPaths::from_home(temp.path()), |_, _| {
+            panic!("swept with no record of what is in use")
+        });
     }
 
     #[tokio::test(start_paused = true)]
