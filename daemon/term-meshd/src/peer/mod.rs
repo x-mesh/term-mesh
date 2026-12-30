@@ -20,6 +20,8 @@ pub(crate) mod mesh_host_proof;
 pub(crate) mod mesh_publications;
 pub(crate) mod mesh_reply_grants;
 pub(crate) mod mesh_reply_slots;
+#[cfg(all(test, feature = "path-bench"))]
+pub(crate) mod path_bench;
 pub mod persist;
 pub mod pty;
 pub mod query_filter;

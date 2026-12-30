@@ -733,7 +733,7 @@ fn peer_uid(_stream: &tokio::net::UnixStream) -> Option<u32> {
 }
 
 #[cfg(test)]
-mod integration_tests {
+pub(super) mod integration_tests {
     use super::*;
 
     #[test]
@@ -3160,7 +3160,7 @@ mod integration_tests {
     /// out of ListSurfaces before the client's list lands (observed
     /// deterministically on Linux), and a respawn test doesn't care about
     /// the roster — it cares that AttachSurface revives the id it names.
-    async fn attach_surface_by(
+    pub(in crate::peer) async fn attach_surface_by(
         sock_path: &std::path::Path,
         display: &str,
         want_id: Option<Vec<u8>>,

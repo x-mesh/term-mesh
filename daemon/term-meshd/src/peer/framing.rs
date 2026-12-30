@@ -13,6 +13,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub async fn read_envelope<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Envelope> {
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf).await?;
+    #[cfg(all(test, feature = "path-bench"))]
+    let received = super::path_bench::tick();
     let len = u32::from_le_bytes(len_buf);
     if len > MAX_FRAME_BYTES {
         return Err(io::Error::new(
@@ -22,8 +24,16 @@ pub async fn read_envelope<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<E
     }
     let mut buf = vec![0u8; len as usize];
     reader.read_exact(&mut buf).await?;
-    Envelope::decode(buf.as_slice())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("decode: {e}")))
+    let env = Envelope::decode(buf.as_slice())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("decode: {e}")))?;
+    #[cfg(all(test, feature = "path-bench"))]
+    if matches!(
+        env.payload,
+        Some(peer_proto::v1::envelope::Payload::Input(_))
+    ) {
+        super::path_bench::KEY_START.store(received, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(env)
 }
 
 pub async fn write_envelope<W: AsyncWrite + Unpin>(
