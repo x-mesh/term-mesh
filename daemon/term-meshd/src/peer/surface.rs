@@ -4282,10 +4282,10 @@ fn pane_path(requested_env: &[(String, String)]) -> Option<String> {
 }
 
 /// Set to "1" in a spawn's environment for a pane shown on this machine: a
-/// shell the Mac app's user opened (`ensure_spawn_env`). Nobody looks at such
-/// a pane from another machine, so it gets no remote-pane marker, which made
-/// prompts and tools treat a local shell as an SSH session. Taken out of the
-/// environment the shell sees.
+/// shell the Mac app's user opened (`ensure_spawn_env`). It gets no remote-pane
+/// marker, which made prompts and tools treat a local shell as an SSH session.
+/// Another Mac can still show the pane; see `CODEX_ATTACHABLE_ENV`. Taken out
+/// of the environment the shell sees.
 const VIEWED_ON_THIS_MACHINE_ENV: &str = "TERMMESH_VIEWED_ON_THIS_MACHINE";
 
 fn is_user_shell_key(key: &str) -> bool {
@@ -4337,6 +4337,9 @@ fn pane_environment(surface_id: &[u8], viewed_on_this_machine: bool) -> Vec<(Str
         // socket (TERMMESH_SOCKET_PATH) the way it does in the app's own
         // panes, which have no TERMMESH_SOCKET.
         env.retain(|(name, _)| name != "TERMMESH_SOCKET");
+        // Another Mac can show this pane too, and it has no SSH_CONNECTION to
+        // make Codex copy through the terminal.
+        env.push((CODEX_ATTACHABLE_ENV.to_string(), hex_id(surface_id)));
     }
     env
 }
@@ -4374,6 +4377,11 @@ fn remote_pane_marker(daemon_has_ssh_connection: bool) -> Option<(String, String
 }
 
 const REMOTE_PANE_SSH_CONNECTION: &str = "127.0.0.1 0 127.0.0.1 0";
+
+/// Codex reads this name (set by the `hc` terminal server) as "another viewer
+/// can attach later", and then sends copies through the terminal as well as to
+/// this host's clipboard. Prompts do not read it, unlike SSH_CONNECTION.
+const CODEX_ATTACHABLE_ENV: &str = "HC_TERMINAL_ID";
 
 /// The terminal-agnostic slice of [`pane_environment`]: who this surface is
 /// and how to reach this host's daemon. Shared with agent surfaces, which
@@ -7981,6 +7989,19 @@ mod tests {
         let marked =
             |env: &[(String, String)]| env.iter().any(|(name, _)| name == "SSH_CONNECTION");
         assert!(!marked(&pane_environment(&[0xab], true)));
+    }
+
+    #[test]
+    fn every_pane_tells_codex_to_copy_through_the_terminal() {
+        let copies = |env: &[(String, String)]| {
+            env.iter()
+                .any(|(name, _)| name == "SSH_CONNECTION" || name == CODEX_ATTACHABLE_ENV)
+        };
+        assert!(copies(&pane_environment(&[0xab], true)));
+        assert!(
+            copies(&pane_environment(&[0xab], false))
+                || std::env::var_os("SSH_CONNECTION").is_some()
+        );
     }
 
     #[tokio::test]
