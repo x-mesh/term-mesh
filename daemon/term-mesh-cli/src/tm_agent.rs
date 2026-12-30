@@ -2801,7 +2801,8 @@ enum ProjectPresentationsCommand {
     /// records whose directory is gone and whose surfaces are all dead are
     /// candidates. --force also selects live records and existing directories. Reports
     /// only unless --apply is given; an applied prune writes a timestamped
-    /// .bak copy next to the file first. Workspaces are never touched.
+    /// .bak copy next to the file first. A workspace is removed with them
+    /// only when no other Project is in it and nobody used anything in it.
     Prune {
         /// Project IDs as positional values — the short form of
         /// `--project-id`. Combined with any `--project-id` given.
@@ -5651,8 +5652,19 @@ fn main() {
                             process::exit(1);
                         }
                         let removed = result["removed"].as_array().map(|r| r.len()).unwrap_or(0);
+                        let workspaces = result["workspaces_removed"]
+                            .as_array()
+                            .map(|r| r.len())
+                            .unwrap_or(0);
                         if !apply && removed > 0 {
-                            println!("(dry-run — pass --apply to remove {removed} record(s))");
+                            if workspaces > 0 {
+                                println!(
+                                    "(dry-run — pass --apply to remove {removed} record(s) \
+                                     and {workspaces} workspace(s) only they used)"
+                                );
+                            } else {
+                                println!("(dry-run — pass --apply to remove {removed} record(s))");
+                            }
                         }
                     }
                 }

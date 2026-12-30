@@ -154,13 +154,14 @@ pub async fn serve(
                 .collect()
         }));
     }
-    // Restored workspaces persist identity only, so give each one a legacy
-    // temporary seed. A negotiated durable close can empty it later.
-    host.seed_empty_workspaces();
     // M2: create/rename/delete workspace-lifecycle RPCs persist through
     // this path — wired here (rather than baked into `with_workspaces`)
     // so that constructor stays I/O-free for every test/embedder caller.
-    host.set_persist_path(workspaces_path);
+    //
+    // Restored workspaces persist identity only, so each one left empty gets
+    // a legacy seed, except one whose Project is gone: that one is removed
+    // first. A negotiated durable close can empty a workspace later.
+    host.start_with_persisted_state(workspaces_path);
     // Only the daemon pushes title changes; test hosts stay quiet unless a
     // test starts the watcher itself.
     host.watch_title_changes();
