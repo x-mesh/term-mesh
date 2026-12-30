@@ -94,19 +94,27 @@ def _remote_project_manifest_status(
     ), None)
 
 
-def _remote_project_workspaces(host: str, team_name: str, moment: str) -> list[dict]:
+def _remote_project_workspaces(
+    host: str, team_name: str, moment: str
+) -> list[dict] | None:
     """The fixture daemon's workspaces that carry this Project's title.
 
     The socket comes from the runner. `tm-agent ls` falls back to the host's
     own daemon when the one it is given does not answer, and that daemon never
     holds this Project, so a guessed path would make "none left" always true.
     Callers assert the workspace is listed before they assert it is gone.
+
+    None when no fixture was staged: a single phase run by hand against a
+    host has no fixture daemon to ask. The required topology always has one.
     """
     socket = os.environ.get(REMOTE_FIXTURE_PEER_SOCKET_ENV, "").strip()
     if not socket:
-        raise termmeshError(
-            f"{REMOTE_FIXTURE_PEER_SOCKET_ENV} is required to list the fixture's workspaces"
-        )
+        if os.environ.get(REQUIRE_REMOTE_PROJECT_ENV) == "1":
+            raise termmeshError(
+                f"{REMOTE_FIXTURE_PEER_SOCKET_ENV} is required to list the fixture's workspaces"
+            )
+        print(f"remote workspaces ({moment}): not checked, no fixture socket")
+        return None
     output = _remote_stdout(
         host,
         f"env TERMMESH_PEER_SOCKET={socket!r} "
@@ -125,7 +133,7 @@ def _remote_project_workspaces(host: str, team_name: str, moment: str) -> list[d
 
 def _assert_one_remote_project_workspace(host: str, team_name: str, moment: str) -> None:
     workspaces = _remote_project_workspaces(host, team_name, moment)
-    if len(workspaces) != 1:
+    if workspaces is not None and len(workspaces) != 1:
         raise termmeshError(
             f"{moment}: expected one Project workspace on the host, found {workspaces!r}"
         )

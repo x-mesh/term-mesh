@@ -11440,6 +11440,8 @@ extension TeamOrchestrator {
         // Project's surfaces with the manifest, and a workspace is recognised
         // here by holding one of them. Asked afterwards, the roster shows an
         // empty workspace nobody can prove is ours, and it stays on the host.
+        // A state-only removal has already removed the manifest above, so it
+        // finds a workspace only through the recorded id.
         for hostKey in teamLeaseHostKeys.sorted() where remoteWorkspaceIDs[hostKey] == nil {
             let sock = teamSock(hostKey)
             guard !sock.isEmpty else { continue }
