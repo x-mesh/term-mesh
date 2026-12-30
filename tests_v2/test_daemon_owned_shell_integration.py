@@ -9,8 +9,9 @@ surface handle" on the daemon's surface id.
 
 With terminal.daemonOwnedPanes.enabled on, the test opens a daemon-owned pane
 and asks its shell where `tm-agent` and `term-mesh` resolve: both must be in
-$TERMMESH_APP_BIN, the integration must be loaded, and `term-mesh identify`
-must succeed. After a relaunch the same shell (same
+$TERMMESH_APP_BIN, the integration must be loaded, `term-mesh identify` must
+succeed, and HC_TERMINAL_ID must be set so that Codex copies reach another Mac
+that shows the pane. After a relaunch the same shell (same
 daemon surface id) must answer the same way.
 """
 
@@ -92,6 +93,7 @@ def check_shell(c, ws: str, sid: str, label: str) -> str:
     answer = ask(c, ws, sid, (
         'echo SID=$TERMMESH_SURFACE_ID; echo BIN=$TERMMESH_APP_BIN; '
         'echo AGENT=$(command -v tm-agent); echo CLI=$(command -v term-mesh); '
+        'echo ATTACHABLE=$HC_TERMINAL_ID; '
         'echo HOOK=$(type _termmesh_send >/dev/null 2>&1 && echo loaded); '
         'term-mesh identify >/dev/null 2>&1; echo IDENTIFY=$?'
     ))
@@ -104,6 +106,8 @@ def check_shell(c, ws: str, sid: str, label: str) -> str:
     for key in ("AGENT", "CLI"):
         if os.path.dirname(answer.get(key, "")) != bin_dir:
             fail(f"{label}: {key} resolves to {answer.get(key)!r}, not this app's {bin_dir}")
+    if answer.get("ATTACHABLE") != answer["SID"]:
+        fail(f"{label}: Codex would copy to this Mac only, not to another viewer: {answer}")
     if answer.get("HOOK") != "loaded":
         fail(f"{label}: term-mesh's shell integration is not loaded: {answer}")
     if answer.get("IDENTIFY") != "0":
