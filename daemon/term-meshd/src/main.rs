@@ -1337,7 +1337,9 @@ fn send_mobile_input(
     surface
         .write_all(bytes)
         .map_err(|e| format!("write failed: {e}"))?;
-    surface.note_sent_input();
+    if !bytes.is_empty() {
+        surface.note_sent_input();
+    }
     Ok(serde_json::json!({ "ok": true }))
 }
 
@@ -1674,6 +1676,9 @@ mod owner_tests {
             .into_iter()
             .find(|surface| surface.surface_id == surface_id)
             .expect("spawned surface");
+        assert_eq!(surface.last_input_unix_ms(), None);
+
+        assert!(send_mobile_input(&surface, b"").is_ok());
         assert_eq!(surface.last_input_unix_ms(), None);
 
         assert!(send_mobile_input(&surface, b"ls\n").is_ok());
