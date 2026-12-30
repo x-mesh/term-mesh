@@ -809,6 +809,9 @@ fn is_terminal_osc_response(seq_without_terminator: &[u8]) -> bool {
         b"52" => true,
         // Kitty's clipboard / file extension. Same shape, same risk.
         b"5522" => true,
+        // Program status support answer. A report (`state=...`) is output,
+        // never a reply, so only the `?` form is dropped.
+        b"7501" => value.starts_with(b"?"),
         _ => false,
     }
 }
@@ -1667,6 +1670,16 @@ mod tests {
     #[test]
     fn drops_osc_4_palette_response() {
         assert!(filter(b"\x1B]4;5;rgb:8080/8080/8080\x07").is_empty());
+    }
+
+    #[test]
+    fn drops_osc_7501_support_response() {
+        assert!(filter(b"\x1B]7501;?\x07").is_empty());
+        assert!(filter(b"\x1B]7501;?:states=idle,working\x1B\\").is_empty());
+        assert_eq!(
+            filter(b"\x1B]7501;state=idle\x07"),
+            b"\x1B]7501;state=idle\x07"
+        );
     }
 
     #[test]

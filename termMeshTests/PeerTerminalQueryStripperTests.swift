@@ -186,6 +186,8 @@ final class PeerTerminalQueryStripperTests: XCTestCase {
     func testOSCQueryPredicateOnlyMatchesQuestions() {
         XCTAssertTrue(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("11;?")))
         XCTAssertTrue(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("10;?")))
+        XCTAssertTrue(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("7501;?")))
+        XCTAssertFalse(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("7501;state=idle")))
         XCTAssertFalse(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("11;rgb:00/00/00")))
         XCTAssertFalse(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("0;title")))
         XCTAssertFalse(PeerTerminalQueryStripper.isOSCQuery([0x1B, UInt8(ascii: "]")] + esc("12;?")))

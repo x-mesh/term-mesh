@@ -322,6 +322,10 @@ struct RelayInputFilter {
         // Clipboard read replies would leak the local clipboard to the host.
         case "52", "5522":
             return true
+        // Program status support answer. A report (`state=...`) is output,
+        // never a reply, so only the `?` form is dropped.
+        case "7501":
+            return value.first == UInt8(ascii: "?")
         default:
             return false
         }

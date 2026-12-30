@@ -292,7 +292,7 @@ impl QueryFilter {
                 reply_offset: responses.len(),
                 kind,
             });
-        } else if let Some(reply) = osc_query_reply(&self.pending) {
+        } else if let Some(reply) = osc_query_reply(&self.pending, terminator) {
             responses.extend_from_slice(&reply);
         } else {
             if let Some(title) = window_title(&self.pending) {
@@ -404,7 +404,7 @@ fn window_title(body: &[u8]) -> Option<String> {
 }
 
 /// `body` holds the OSC introducer plus its payload: ESC ']' Ps ; Pt.
-fn osc_query_reply(body: &[u8]) -> Option<Vec<u8>> {
+fn osc_query_reply(body: &[u8], terminator: &[u8]) -> Option<Vec<u8>> {
     if body.len() < 4 {
         return None;
     }
@@ -418,6 +418,10 @@ fn osc_query_reply(body: &[u8]) -> Option<Vec<u8>> {
     match ps {
         b"10" => Some(b"\x1B]10;rgb:e5e5/e5e5/e5e5\x07".to_vec()),
         b"11" => Some(b"\x1B]11;rgb:1010/1414/1818\x07".to_vec()),
+        // Program status support. Claude Code sends DA1 right after this and
+        // reports no status if the DA1 answer, which this filter gives at
+        // once, comes first. The answer is the query itself.
+        b"7501" => Some([body, terminator].concat()),
         _ => None,
     }
 }
@@ -486,6 +490,33 @@ mod tests {
                 assert_eq!(replies, b"\x1b[1;1R\x1b]11;rgb:1010/1414/1818\x07");
                 assert!(events.is_empty() && more_events.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn program_status_query_is_answered_before_da1_with_its_own_terminator() {
+        for query in [b"\x1b]7501;?\x07".as_slice(), b"\x1b]7501;?\x1b\\"] {
+            let input = [query, b"\x1b[c"].concat();
+            for split in 0..=input.len() {
+                let mut filter = QueryFilter::default();
+                let (mut out, mut replies, _) = filter.process(&input[..split]);
+                let (tail, more_replies, _) = filter.process(&input[split..]);
+                out.extend(tail);
+                replies.extend(more_replies);
+                assert!(out.is_empty(), "the viewer must not answer too: {out:?}");
+                assert_eq!(replies, [query, b"\x1b[?1;2c"].concat(), "split at {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn program_status_reports_pass_through() {
+        let long = format!("\x1b]7501;state=blocked:msg={}\x07", "QUJD".repeat(200));
+        for report in ["\x1b]7501;state=working:app=claude-code\x1b\\", &long] {
+            let mut filter = QueryFilter::default();
+            let (out, replies, _) = filter.process(report.as_bytes());
+            assert_eq!(out, report.as_bytes());
+            assert!(replies.is_empty());
         }
     }
 

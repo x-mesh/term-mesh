@@ -2,7 +2,7 @@
 """A program in a daemon-owned pane learns in time that OSC 7501 is supported.
 
 Claude Code asks `OSC 7501 ; ?` right before `CSI c` when it starts, and never
-reports a status when the answer comes late. The daemon answered `CSI c` itself
+reports a status when the `CSI c` answer comes first. The daemon answered `CSI c` itself
 but left the 7501 query to the app, whose answer had to travel back.
 
 With terminal.daemonOwnedPanes.enabled on, the test writes both queries at once
@@ -25,7 +25,7 @@ SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 DEFAULTS_DOMAIN = "com.termmesh.app.debug"
 ENABLED_KEY = "terminal.daemonOwnedPanes.enabled"
 REPORT_APP = "status-probe"
-REPLY_PREFIX = b"\x1b]7501;?:states="
+REPLY_PREFIX = b"\x1b]7501;?"
 TERMINATORS = {"BEL": b"\x07", "ST": b"\x1b\\"}
 
 # Reads the tty raw until it is quiet, noting when each chunk arrived.
