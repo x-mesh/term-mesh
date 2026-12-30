@@ -298,6 +298,7 @@ PY
     || echo 'peer screen engine: not reported')"
   export TERMMESH_E2E_REMOTE_LEADER_HOST="ssh:$REMOTE_FIXTURE_SSH_TARGET"
   export TERMMESH_E2E_REMOTE_LEADER_DIR="$remote_dir"
+  export TERMMESH_E2E_REMOTE_FIXTURE_PEER_SOCKET="$remote_socket"
   export TERMMESH_E2E_REMOTE_FIXTURE_CANDIDATE_SHA="$candidate_sha"
   export TERMMESH_E2E_REMOTE_FIXTURE_VERSION="v$remote_version"
   export TERMMESH_E2E_REMOTE_LEADER_HOST_PROFILE_JSON

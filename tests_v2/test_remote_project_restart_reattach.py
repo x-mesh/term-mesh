@@ -37,6 +37,7 @@ RECEIPT_ENV = "TERMMESH_E2E_RELAY_RECEIPT"
 CANDIDATE_SHA_ENV = "TERMMESH_E2E_CANDIDATE_SHA"
 REMOTE_FIXTURE_CANDIDATE_SHA_ENV = "TERMMESH_E2E_REMOTE_FIXTURE_CANDIDATE_SHA"
 REMOTE_FIXTURE_VERSION_ENV = "TERMMESH_E2E_REMOTE_FIXTURE_VERSION"
+REMOTE_FIXTURE_PEER_SOCKET_ENV = "TERMMESH_E2E_REMOTE_FIXTURE_PEER_SOCKET"
 LEADER_RELAY_STABILITY_SECONDS = 15.0
 BACKGROUND_RESTORE_HOLD_SECONDS = 12.0
 
@@ -91,6 +92,59 @@ def _remote_project_manifest_status(
         record for record in payload.get("records", [])
         if record.get("project_id") == project_id
     ), None)
+
+
+def _remote_project_workspaces(
+    host: str, team_name: str, moment: str
+) -> list[dict] | None:
+    """The fixture daemon's workspaces that carry this Project's title.
+
+    The socket comes from the runner. `tm-agent ls` falls back to the host's
+    own daemon when the one it is given does not answer, and that daemon never
+    holds this Project, so a guessed path would make "none left" always true.
+    Callers assert the workspace is listed before they assert it is gone.
+
+    None when no fixture was staged: a single phase run by hand against a
+    host has no fixture daemon to ask. The required topology always has one.
+    """
+    socket = os.environ.get(REMOTE_FIXTURE_PEER_SOCKET_ENV, "").strip()
+    if not socket:
+        if os.environ.get(REQUIRE_REMOTE_PROJECT_ENV) == "1":
+            raise termmeshError(
+                f"{REMOTE_FIXTURE_PEER_SOCKET_ENV} is required to list the fixture's workspaces"
+            )
+        print(f"remote workspaces ({moment}): not checked, no fixture socket")
+        return None
+    output = _remote_stdout(
+        host,
+        f"env TERMMESH_PEER_SOCKET={socket!r} "
+        "/tmp/term-mesh-release-relay-target/release/tm-agent ls --json",
+        timeout_s=30,
+    )
+    title = f"Project \u00b7 {team_name}"
+    items = json.loads(output).get("items", [])
+    matching = [item for item in items if item.get("title") == title]
+    print(
+        f"remote workspaces ({moment}): project={matching!r} "
+        f"all={[(item.get('id'), item.get('title'), item.get('panes')) for item in items]!r}"
+    )
+    return matching
+
+
+def _assert_one_remote_project_workspace(host: str, team_name: str, moment: str) -> None:
+    workspaces = _remote_project_workspaces(host, team_name, moment)
+    if workspaces is not None and len(workspaces) != 1:
+        raise termmeshError(
+            f"{moment}: expected one Project workspace on the host, found {workspaces!r}"
+        )
+
+
+def _assert_no_remote_project_workspace(host: str, team_name: str, moment: str) -> None:
+    workspaces = _remote_project_workspaces(host, team_name, moment)
+    if workspaces:
+        raise termmeshError(
+            f"{moment}: Project deletion left its workspace on the host: {workspaces!r}"
+        )
 
 
 def _remote_participation_control(host: str, team_uuid: str) -> dict | None:
@@ -993,6 +1047,7 @@ def _phase_create_inner(
         "create_relay_io": relay.get("io") or {},
         "leader_participation_live_refresh": True,
     }))
+    _assert_one_remote_project_workspace(host, team_name, "after create")
 
 
 def _phase_create(c, host: str, remote_dir: str, state_path: Path) -> None:
@@ -1274,7 +1329,9 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
             "reconnect_relay_io": reconnect_relay.get("io") or {},
         })
         state_path.write_text(json.dumps(state))
+        _assert_one_remote_project_workspace(host, team_name, "after viewer adopt")
         return
+    _assert_one_remote_project_workspace(host, team_name, "before adopted delete")
     deletion = c.debug_project_delete(team_name)
     deletion_operation_id = deletion.get("operation_id")
     if not deletion_operation_id:
@@ -1356,6 +1413,7 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
         f'test ! -e "$d/leader-participation-{state["team_uuid"]}.json"'
     )
     _remote_stdout(host, artifact_check)
+    _assert_no_remote_project_workspace(host, team_name, "after adopted delete")
     if _wait(fully_deleted):
         recreation_directory = Path(f"/tmp/{team_name}-recreate")
         recreation_directory.mkdir(parents=True, exist_ok=True)
@@ -1395,6 +1453,7 @@ def _phase_adopt(c, host: str, state_path: Path) -> None:
         if not cleanup_id:
             raise termmeshError(f"same-name recreation cleanup did not start: {cleanup!r}")
         _wait_for_project_deletion(c, cleanup_id)
+        _assert_no_remote_project_workspace(host, team_name, "after recreated delete")
         import shutil
         shutil.rmtree(recreation_directory, ignore_errors=True)
         if receipt_path:
@@ -1496,6 +1555,7 @@ def _phase_repair(c, host: str, remote_dir: str, state_path: Path) -> None:
     state["leader_surface_id"] = project["leader_surface_id"]
     state["repair_collaboration_verified"] = True
     state_path.write_text(json.dumps(state))
+    _assert_one_remote_project_workspace(host, team_name, "after repair")
 
 
 def _reclaim_fixture_after_failed_phase(c, host: str, state: dict) -> None:
@@ -1576,6 +1636,7 @@ def _phase_cleanup(c, host: str, state_path: Path) -> None:
     ), None))
     if team is None:
         raise termmeshError("owner cleanup could not adopt the exact Project")
+    _assert_one_remote_project_workspace(host, state["team_name"], "before owner cleanup")
     deletion = c.debug_project_delete(state["team_name"])
     operation_id = str(deletion.get("operation_id") or "")
     if not operation_id:
@@ -1591,6 +1652,7 @@ def _phase_cleanup(c, host: str, state_path: Path) -> None:
         host, state["source_directory"], state["project_id"]
     ) is not None:
         raise termmeshError("owner cleanup left the manifest behind")
+    _assert_no_remote_project_workspace(host, state["team_name"], "after owner cleanup")
     receipt_path = os.environ.get(RECEIPT_ENV, "").strip()
     if receipt_path:
         reconnect_io = state.get("reconnect_relay_io") or {}
@@ -1666,6 +1728,7 @@ def _phase_state_only(c, host: str, state_path: Path) -> None:
         )) is None:
             raise termmeshError("state-only cleanup could not adopt the Project model")
 
+    _assert_one_remote_project_workspace(host, team_name, "before state-only delete")
     deletion = c.debug_project_delete(team_name, state_only=True)
     operation_id = str(deletion.get("operation_id") or "")
     if not operation_id:
@@ -1679,6 +1742,7 @@ def _phase_state_only(c, host: str, state_path: Path) -> None:
         raise termmeshError("state-only cleanup left the Project manifest behind")
     if any(item.get("team_name") == team_name for item in c.team_list()):
         raise termmeshError("state-only cleanup left the local team behind")
+    _assert_no_remote_project_workspace(host, team_name, "after state-only delete")
     _remote_stdout(host, f"test -f {str(sentinel)!r}")
     for checkout in state.get("checkouts") or []:
         path = checkout.get("path") if isinstance(checkout, dict) else checkout

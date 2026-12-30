@@ -4070,7 +4070,7 @@ extension TeamOrchestrator {
                 )
             }
         }
-        var workspaceID = team.remoteWorkspaceIDs[host.id]
+        var workspaceID = knownRemoteWorkspaceIDs(teamName: teamName)[host.id]
         var createdWorkspace = false
         do {
             if let cachedWorkspaceID = workspaceID {
@@ -11408,7 +11408,8 @@ extension TeamOrchestrator {
         defer {
             for lease in teamLeases.values { PeerPaneHostRegistry.shared.release(lease) }
         }
-        var teamLeaseHostKeys = Set(team.remoteWorkspaceIDs.keys)
+        var remoteWorkspaceIDs = knownRemoteWorkspaceIDs(teamName: teamName)
+        var teamLeaseHostKeys = Set(remoteWorkspaceIDs.keys)
         if case let .peer(leaderHostKey) = team.leaderEndpoint {
             teamLeaseHostKeys.insert(leaderHostKey)
         }
@@ -11425,6 +11426,67 @@ extension TeamOrchestrator {
         /// connected" and leave the object in `remaining`.
         func teamSock(_ hostKey: String) -> String {
             teamLeases[hostKey]?.hostSockPath ?? ""
+        }
+
+        // An owner that restarted holds no recorded workspace id — the manifest
+        // carries none, and `recordRemoteWorkspaceID` fires only when leader
+        // placement creates the workspace. Deleting from such an app
+        // skipped DeleteWorkspace entirely, and the leader pane then fell
+        // through to ClosePane's last-pane refusal: the daemon-owned leader
+        // process survived every "successful" delete. Re-derive the missing
+        // ids from the authoritative roster before deciding what exists.
+        //
+        // Before the manifest is removed, not after: the host retires the
+        // Project's surfaces with the manifest, and a workspace is recognised
+        // here by holding one of them. Asked afterwards, the roster shows an
+        // empty workspace nobody can prove is ours, and it stays on the host.
+        // A state-only removal has already removed the manifest above, so it
+        // finds a workspace only through the recorded id.
+        for hostKey in teamLeaseHostKeys.sorted() where remoteWorkspaceIDs[hostKey] == nil {
+            let sock = teamSock(hostKey)
+            guard !sock.isEmpty else { continue }
+            var knownSurfaceIDs = Set(
+                ManagedPeerSurfaceStore.shared.records(hostKey: hostKey)
+                    .filter { $0.teamName == teamName }
+                    .compactMap(\.surfaceID)
+            )
+            if case let .peer(leaderHostKey) = team.leaderEndpoint,
+               leaderHostKey == hostKey,
+               let leaderSurfaceID = team.remoteLeaderSurfaceID {
+                knownSurfaceIDs.insert(leaderSurfaceID)
+            }
+            for agent in team.agents where agent.hostKey == hostKey {
+                if let surfaceID = agent.remoteSurfaceID {
+                    knownSurfaceIDs.insert(surfaceID)
+                }
+            }
+            guard !knownSurfaceIDs.isEmpty else { continue }
+            do {
+                let connection = try await PeerRelaySession.connect(hostSockPath: sock)
+                let workspaces: [Termmesh_Peer_V1_Workspace]
+                do {
+                    workspaces = try await connection.session.listWorkspaces(timeoutSeconds: 10)
+                } catch {
+                    await connection.cancel()
+                    throw error
+                }
+                await connection.cancel()
+                if let resolved = Self.resolveDedicatedProjectWorkspaceID(
+                    workspaces: workspaces,
+                    teamName: teamName,
+                    knownSurfaceIDs: knownSurfaceIDs
+                ) {
+                    remoteWorkspaceIDs[hostKey] = resolved
+                    // A delete that fails after the manifest is gone is
+                    // retried, and by then the roster cannot answer this.
+                    recordRemoteWorkspaceID(
+                        teamName: teamName, hostKey: hostKey, workspaceID: resolved
+                    )
+                }
+            } catch {
+                // Best-effort: an unreachable roster falls back to the
+                // per-surface path below, which reports its own failures.
+            }
         }
 
         // Open the manifest control session before deleting any pane or
@@ -11490,56 +11552,6 @@ extension TeamOrchestrator {
                 throw RemoteAgentError.projectDeletionIncomplete(
                     "manifest delete \(hostKey): \(error)"
                 )
-            }
-        }
-
-        // An ADOPTING viewer holds no recorded workspace id — the manifest
-        // carries none, and `recordRemoteWorkspaceID` fires only when leader
-        // placement creates the workspace. Deleting from such a viewer
-        // skipped DeleteWorkspace entirely, and the leader pane then fell
-        // through to ClosePane's last-pane refusal: the daemon-owned leader
-        // process survived every "successful" delete. Re-derive the missing
-        // ids from the authoritative roster before deciding what exists.
-        var remoteWorkspaceIDs = team.remoteWorkspaceIDs
-        for hostKey in teamLeaseHostKeys.sorted() where remoteWorkspaceIDs[hostKey] == nil {
-            let sock = teamSock(hostKey)
-            guard !sock.isEmpty else { continue }
-            var knownSurfaceIDs = Set(
-                ManagedPeerSurfaceStore.shared.records(hostKey: hostKey)
-                    .filter { $0.teamName == teamName }
-                    .compactMap(\.surfaceID)
-            )
-            if case let .peer(leaderHostKey) = team.leaderEndpoint,
-               leaderHostKey == hostKey,
-               let leaderSurfaceID = team.remoteLeaderSurfaceID {
-                knownSurfaceIDs.insert(leaderSurfaceID)
-            }
-            for agent in team.agents where agent.hostKey == hostKey {
-                if let surfaceID = agent.remoteSurfaceID {
-                    knownSurfaceIDs.insert(surfaceID)
-                }
-            }
-            guard !knownSurfaceIDs.isEmpty else { continue }
-            do {
-                let connection = try await PeerRelaySession.connect(hostSockPath: sock)
-                let workspaces: [Termmesh_Peer_V1_Workspace]
-                do {
-                    workspaces = try await connection.session.listWorkspaces(timeoutSeconds: 10)
-                } catch {
-                    await connection.cancel()
-                    throw error
-                }
-                await connection.cancel()
-                if let resolved = Self.resolveDedicatedProjectWorkspaceID(
-                    workspaces: workspaces,
-                    teamName: teamName,
-                    knownSurfaceIDs: knownSurfaceIDs
-                ) {
-                    remoteWorkspaceIDs[hostKey] = resolved
-                }
-            } catch {
-                // Best-effort: an unreachable roster falls back to the
-                // per-surface path below, which reports its own failures.
             }
         }
 
@@ -11632,6 +11644,7 @@ extension TeamOrchestrator {
         // that every terminal surface on that host belongs to the workspace.
         var ownedWorkspaceSurfaceIDs: [String: Set<Data>] = [:]
         var workspaceInspectionFailedHosts = Set<String>()
+        var alreadyRemovedWorkspaceHosts = Set<String>()
         for (hostKey, workspaceID) in remoteWorkspaceIDs {
             let label = "workspace \(hostKey):\(workspaceID.base64EncodedString())"
             guard RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }),
@@ -11651,18 +11664,22 @@ extension TeamOrchestrator {
                     throw error
                 }
                 await connection.cancel()
-                guard let surfaceIDs = Self.remoteWorkspaceSurfaceIDs(
+                switch Self.inspectRemoteWorkspace(
                     workspaces: workspaces, workspaceID: workspaceID
-                ) else {
+                ) {
+                case let .present(surfaceIDs):
+                    // An empty layout means the workspace lifecycle already
+                    // shed its panes. Continue with individual surface
+                    // confirmation and DeleteWorkspace instead of turning
+                    // partial cleanup into an unrecoverable inspection failure.
+                    ownedWorkspaceSurfaceIDs[hostKey] = surfaceIDs
+                case .alreadyRemoved:
+                    alreadyRemovedWorkspaceHosts.insert(hostKey)
+                case .unknown:
                     throw RemoteAgentError.projectDeletionIncomplete(
                         "host returned no workspace for \(label)"
                     )
                 }
-                // An empty layout means the workspace lifecycle already shed
-                // its panes. Continue with individual surface confirmation and
-                // DeleteWorkspace instead of turning partial cleanup into an
-                // unrecoverable inspection failure.
-                ownedWorkspaceSurfaceIDs[hostKey] = surfaceIDs
             } catch {
                 workspaceInspectionFailedHosts.insert(hostKey)
                 failures.append("\(label): could not inspect workspace surfaces: \(error)")
@@ -11752,6 +11769,15 @@ extension TeamOrchestrator {
         for (hostKey, workspaceID) in remoteWorkspaceIDs {
             let label = "workspace \(hostKey):\(workspaceID.base64EncodedString())"
             guard !workspaceInspectionFailedHosts.contains(hostKey) else {
+                continue
+            }
+            if alreadyRemovedWorkspaceHosts.contains(hostKey) {
+                // The host removed it first: a daemon reclaims the workspace
+                // of a Project whose manifest is gone when it starts, and an
+                // operator can reset it. Failing here made the delete
+                // impossible to finish, since nothing would bring it back.
+                forgetRemoteWorkspaceID(teamName: teamName, hostKey: hostKey)
+                deleted.append("\(label) (already removed)")
                 continue
             }
             guard RemoteHostStore.shared.sortedHosts.contains(where: { $0.id == hostKey }),
@@ -11911,6 +11937,28 @@ extension TeamOrchestrator {
         guard let workspace = workspaces.first(where: { $0.workspaceID == workspaceID })
         else { return nil }
         return workspace.hasLayout ? peerSurfaceIDs(workspace.layout) : []
+    }
+
+    /// What a host's roster says about a workspace this Project recorded.
+    enum RemoteWorkspaceInspection: Equatable {
+        case present(surfaceIDs: Set<Data>)
+        /// The roster lists other workspaces and not this one.
+        case alreadyRemoved
+        /// The roster lists nothing. A host always has a workspace it cannot
+        /// remove, so an empty answer says nothing about this one.
+        case unknown
+    }
+
+    nonisolated static func inspectRemoteWorkspace(
+        workspaces: [Termmesh_Peer_V1_Workspace],
+        workspaceID: Data
+    ) -> RemoteWorkspaceInspection {
+        if let surfaceIDs = remoteWorkspaceSurfaceIDs(
+            workspaces: workspaces, workspaceID: workspaceID
+        ) {
+            return .present(surfaceIDs: surfaceIDs)
+        }
+        return workspaces.isEmpty ? .unknown : .alreadyRemoved
     }
 
     /// The dedicated project workspace for `teamName` on one host, re-derived

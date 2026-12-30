@@ -7307,6 +7307,50 @@ final class ProjectRemoteSurfaceDeletionTests: XCTestCase {
             "a missing workspace is distinct from an empty one"
         )
     }
+
+    /// A daemon reclaims the workspace of a Project whose manifest is gone
+    /// when it starts. A delete retried after that used to fail on the
+    /// workspace it could no longer find, with nothing able to bring it back.
+    func test_workspace_the_roster_no_longer_lists_is_already_removed() {
+        let workspaceID = Data(repeating: 0x33, count: 16)
+        let leader = Data(repeating: 0x0A, count: 16)
+        let other = rosterWorkspace(id: 0x44, title: "notes", surface: leader)
+
+        XCTAssertEqual(
+            TeamOrchestrator.inspectRemoteWorkspace(
+                workspaces: [other], workspaceID: workspaceID
+            ),
+            .alreadyRemoved
+        )
+        XCTAssertEqual(
+            TeamOrchestrator.inspectRemoteWorkspace(
+                workspaces: [], workspaceID: workspaceID
+            ),
+            .unknown,
+            "a host always lists a workspace, so an empty roster proves nothing"
+        )
+    }
+
+    func test_workspace_the_roster_lists_is_inspected_for_its_surfaces() {
+        let workspaceID = Data(repeating: 0x33, count: 16)
+        let leader = Data(repeating: 0x0A, count: 16)
+
+        XCTAssertEqual(
+            TeamOrchestrator.inspectRemoteWorkspace(
+                workspaces: [rosterWorkspace(id: 0x33, title: "project:demo", surface: leader)],
+                workspaceID: workspaceID
+            ),
+            .present(surfaceIDs: [leader])
+        )
+        XCTAssertEqual(
+            TeamOrchestrator.inspectRemoteWorkspace(
+                workspaces: [rosterWorkspace(id: 0x33, title: "project:demo", surface: nil)],
+                workspaceID: workspaceID
+            ),
+            .present(surfaceIDs: []),
+            "a workspace that shed its panes still goes through DeleteWorkspace"
+        )
+    }
 }
 
 /// Invariant harness over the peer-agent cleanup submachine — the first
