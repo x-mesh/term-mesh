@@ -10,7 +10,9 @@ Asserted:
   adds comes last;
 - a click still opens the row, and a row with an open mirror moves too;
 - a mirror open in another window still moves to this window when its row is
-  dropped on this window's peer rows.
+  dropped on this window's peer rows;
+- Escape stops the scrolling that a drag at the edge of a long list started,
+  even while the mouse button stays down.
 
 SKIP without permission to post mouse events, or without `ssh localhost`.
 """
@@ -31,6 +33,7 @@ QUARTZ = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGrap
 FOUNDATION = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 DOWN, UP, MOVED, DRAGGED = 1, 2, 5, 6
 EVENT_NUMBER_FIELD = 0
+ESCAPE_KEY = 53
 press_number = 0
 
 
@@ -41,6 +44,8 @@ class Point(ctypes.Structure):
 QUARTZ.CGPreflightPostEventAccess.restype = ctypes.c_bool
 QUARTZ.CGEventCreateMouseEvent.restype = ctypes.c_void_p
 QUARTZ.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, Point, ctypes.c_uint32]
+QUARTZ.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+QUARTZ.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
 QUARTZ.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
 QUARTZ.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
 FOUNDATION.CFRelease.argtypes = [ctypes.c_void_p]
@@ -55,6 +60,14 @@ def mouse(kind: int, x: float, y: float) -> None:
     QUARTZ.CGEventPost(0, event)
     FOUNDATION.CFRelease(event)
     time.sleep(0.03)
+
+
+def press_escape() -> None:
+    for down in (True, False):
+        event = QUARTZ.CGEventCreateKeyboardEvent(None, ESCAPE_KEY, down)
+        QUARTZ.CGEventPost(0, event)
+        FOUNDATION.CFRelease(event)
+        time.sleep(0.03)
 
 
 def drag(start: tuple[float, float], end: tuple[float, float]) -> None:
@@ -157,6 +170,41 @@ def run(c: termmesh, peer: PeerClient) -> None:
         print("  ok: a drop from another window moves the mirror, not the row")
     finally:
         c.close_window(second)
+
+    for index in range(60):
+        peer.create_workspace(f"z{index:02}")
+    wait("the long list", lambda: len(order(first)) == 65)
+    c.focus_window(first)
+    time.sleep(1)
+
+    def places() -> dict[str, float]:
+        return {r["title"]: r["y"] for r in rows(first) if "y" in r}
+
+    row = next(r for r in rows(first) if r["title"] == "three")
+    x, y = row["x"], row["y"]
+    still = places()
+    mouse(MOVED, x, y)
+    mouse(DOWN, x, y)
+    try:
+        while places() == still:
+            y += 6
+            if y > row["y"] + 1500:
+                c.screenshot("peer-reorder-scroll")
+                raise termmeshError("a drag to the bottom edge did not scroll the list")
+            mouse(DRAGGED, x, y)
+        scrolling = places()
+        time.sleep(0.2)
+        if places() == scrolling:
+            raise termmeshError("the list did not keep scrolling at the edge")
+        press_escape()
+        time.sleep(0.5)
+        stopped = places()
+        time.sleep(0.5)
+        if places() != stopped:
+            raise termmeshError("the list still scrolls after Escape cancelled the drag")
+    finally:
+        mouse(UP, x, y)
+    print("  ok: Escape stops the scrolling of a cancelled drag")
 
 
 def main() -> int:
