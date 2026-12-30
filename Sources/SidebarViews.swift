@@ -300,6 +300,11 @@ struct VerticalTabsSidebar: View {
             dragAutoScrollController.stop()
             dropIndicator = nil
         }
+        // A peer row drags without `draggedTabId`, so its end has to stop the
+        // scrolling here: a cancelled drag never reaches `performDrop`.
+        .onChange(of: activeDrag.peerWorkspace) { drag in
+            if drag == nil { dragAutoScrollController.stop() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: SidebarDragLifecycleNotification.requestClear)) { notification in
             let reason = SidebarDragLifecycleNotification.reason(from: notification)
             // The app-wide source is cleared even when this window never held

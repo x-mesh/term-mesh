@@ -171,7 +171,6 @@ private struct PeerWorkspaceDropDelegate: DropDelegate {
                 store.moveWorkspace(draggedID, to: target.edge, of: target.workspaceID, hostID: hostID)
             }
             reorder?.dropTarget = nil
-            reorder?.autoScroll.stop()
             SidebarActiveDrag.shared.end(reason: "peer_reorder_drop")
         }
         return true
