@@ -3231,3 +3231,44 @@ fn a_codex_log_keeps_a_long_turn_working_until_it_completes() {
         Some(http_mobile::TurnState::Idle)
     );
 }
+
+/// The app does not follow the title or directory of a pane that is off
+/// screen, so the list takes both from the surface itself.
+#[tokio::test]
+async fn a_listed_pane_shows_the_surface_as_it_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let access: http_mobile::SurfaceAccess = Arc::new(|method: &str, params: &Value| {
+        (method == "surface.describe").then(|| match params["surface_id"].as_str() {
+            Some("0a1b") => Ok(json!({ "title": "\u{25D0} new title", "cwd": "/now" })),
+            Some("bare") => Ok(json!({ "title": null, "cwd": "/now" })),
+            _ => Err("no surface".to_string()),
+        })
+    });
+    let h = start_with_surface_access(AuthMode::Tailscale, &[LOGIN], access).await;
+    let mirror = |id: &str, origin: &str, custom_title: bool| EnableSpec {
+        title: "old title".into(),
+        cwd: "/before".into(),
+        remote_pane: true,
+        this_host: true,
+        origin_surface: origin.into(),
+        custom_title,
+        ..synced(&app, id, "web")
+    };
+    h.registry.lock().await.sync(
+        &app.path_str(),
+        vec![
+            mirror("followed", "0a1b", false),
+            mirror("named", "0a1b", true),
+            mirror("untitled", "bare", false),
+            mirror("gone", "ffff", false),
+        ],
+        remote::now_unix(),
+    );
+    let targets = targets_by_id_for(&h).await;
+    let shown = |id: &str| (targets[id]["title"].clone(), targets[id]["cwd"].clone());
+    assert_eq!(shown("followed"), (json!("new title"), json!("/now")));
+    assert_eq!(shown("named"), (json!("old title"), json!("/now")));
+    assert_eq!(shown("untitled"), (json!("old title"), json!("/now")));
+    assert_eq!(shown("gone"), (json!("old title"), json!("/before")));
+}

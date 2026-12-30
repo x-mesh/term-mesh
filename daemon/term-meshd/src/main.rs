@@ -1357,6 +1357,17 @@ fn mobile_surface_access() -> http_mobile::SurfaceAccess {
                     .collect();
                 Some(Ok(serde_json::json!({ "surfaces": surfaces })))
             }
+            // What the page lists for a pane that mirrors this surface.
+            "surface.describe" => {
+                let id = want("surface_id");
+                Some(match find(&host, &id) {
+                    Some(surface) => Ok(serde_json::json!({
+                        "title": surface.live_title(),
+                        "cwd": surface.current_cwd(),
+                    })),
+                    None => Err(format!("no surface {id} on this host")),
+                })
+            }
             "surface.read_text" => {
                 let id = want("surface_id");
                 let Some(surface) = find(&host, &id) else {

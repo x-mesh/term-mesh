@@ -4031,11 +4031,12 @@ impl PtySurface {
     pub fn display_title(&self) -> String {
         #[cfg(test)]
         probe_metadata_read(&self.surface_id, "title");
-        self.live_title
-            .lock()
-            .ok()
-            .and_then(|title| title.clone())
-            .unwrap_or_else(|| self.title.clone())
+        self.live_title().unwrap_or_else(|| self.title.clone())
+    }
+
+    /// Only the title the program set, `None` while it has set none.
+    pub fn live_title(&self) -> Option<String> {
+        self.live_title.lock().ok().and_then(|title| title.clone())
     }
 
     /// Record a window title from the output. An empty one clears it.

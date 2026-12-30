@@ -290,6 +290,18 @@ impl MobileState {
         self.session_resolver.as_ref()?(id)
     }
 
+    /// The title and directory of this daemon's own surface right now.
+    ///
+    /// The app stops following both while a mirrored pane is off screen, so
+    /// what it sent can be hours old.
+    fn live_surface(&self, entry: &Entry) -> Option<Value> {
+        if !entry.remote_pane || !entry.this_host || entry.origin_surface.is_empty() {
+            return None;
+        }
+        let params = json!({ "surface_id": entry.origin_surface });
+        self.surface_access.as_ref()?("surface.describe", &params)?.ok()
+    }
+
     /// Whether the phone should offer Chat beside Terminal.
     ///
     /// Only ever adds: an agent target is a chat by construction, and a record
@@ -631,6 +643,15 @@ async fn health_handler(State(state): State<SharedState>) -> Response {
     .into_response()
 }
 
+/// The title without the frame a CLI animates in front of it, as the app
+/// strips it (`Workspace.mobileTitle`).
+fn without_title_spinner(title: &str) -> &str {
+    title.trim_start_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{2800}'..='\u{28FF}' | '\u{25D0}'..='\u{25D3}' | '\u{2733}')
+    })
+}
+
 /// One target as the page sees it.
 ///
 /// `chat_capable` and `agent_cli` are answered by `state`, not read straight
@@ -657,9 +678,14 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
         Some(session) if !entry.remote_pane && entry.session_id.is_none() => Some(session),
         _ => state.running_session(entry),
     };
-    let activity = running
-        .as_ref()
-        .and_then(|s| session_activity(s, &entry.cwd));
+    let live = state.live_surface(entry);
+    let live = |key: &str| live.as_ref()?.get(key)?.as_str().map(str::to_string);
+    let cwd = live("cwd").unwrap_or_else(|| entry.cwd.clone());
+    let title = live("title")
+        .filter(|_| !entry.custom_title)
+        .map(|title| without_title_spinner(&title).to_string())
+        .unwrap_or_else(|| entry.title.clone());
+    let activity = running.as_ref().and_then(|s| session_activity(s, &cwd));
     json!({
         "surface_id": entry.surface_id,
         "kind": entry.kind,
@@ -667,8 +693,8 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
         "team_name": entry.team_name,
         "agent_name": entry.agent_name,
         "agent_cli": cli,
-        "title": entry.title,
-        "cwd": entry.cwd,
+        "title": title,
+        "cwd": cwd,
         "source": if entry.app_socket.is_some() { "gui" } else { "headless" },
         "remote_pane": entry.remote_pane,
         "relay_host": entry.relay_host,

@@ -10,6 +10,8 @@ Asserted on `/api/targets`:
 1. `busy` reads as working, with the session's name and its last answer time.
 2. `idle` ends it, although the title still has the spinner.
 3. The listed title has no spinner frame.
+4. The title and directory keep following the pane after its workspace goes
+   off screen, where the app itself no longer reads them.
 """
 
 import json
@@ -69,6 +71,7 @@ def main() -> int:
         defaults_write_bool(DAEMON_PANES_KEY, False)
         with termmesh() as c:
             ws = c.new_workspace()
+            other = None
             try:
                 seed = wait_for(lambda: next((s for _, s, _ in c.list_surfaces(ws)), None), 15, "a pane")
                 c.focus_surface(seed)
@@ -113,6 +116,16 @@ def main() -> int:
                 wait_for(lambda: in_state("idle"), 10, "the pane to read as idle")
                 wait_for(lambda: (targets_by_id().get(pane) or {}).get("title") == "stale spinner",
                          15, "the title without its spinner frame")
+
+                os.kill(pid, signal.SIGKILL)
+                other = c.new_workspace()
+                c.select_workspace(other)
+                time.sleep(2)
+                c.send_surface(pane, f"cd {work} && printf '\\033]2;off screen\\007' && sleep 60\n")
+                wait_for(lambda: (targets_by_id().get(pane) or {}).get("cwd") == str(work),
+                         15, "the directory of a pane that is off screen")
+                wait_for(lambda: (targets_by_id().get(pane) or {}).get("title") == "off screen",
+                         15, "the title of a pane that is off screen")
             finally:
                 if pid:
                     try:
@@ -120,7 +133,8 @@ def main() -> int:
                     except ProcessLookupError:
                         pass
                     time.sleep(0.5)
-                c._call("workspace.close", {"workspace_id": ws})
+                for workspace in filter(None, (ws, other)):
+                    c._call("workspace.close", {"workspace_id": workspace})
     finally:
         if record_path:
             record_path.unlink(missing_ok=True)
