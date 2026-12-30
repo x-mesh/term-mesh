@@ -1496,6 +1496,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugCommandPaletteSwitcherStyle(params: params))
         case "debug.sidebar.visible":
             return v2Result(id: id, self.v2DebugSidebarVisible(params: params))
+        case "debug.sidebar.peer_rows":
+            return v2Result(id: id, self.v2DebugSidebarPeerRows(params: params))
         case "debug.sidebar.projects":
             return v2Result(id: id, self.v2DebugSidebarProjects(params: params))
         case "debug.terminal.is_focused":
@@ -1923,6 +1925,7 @@ class TerminalController {
             "debug.command_palette.rename_input.select_all",
             "debug.command_palette.switcher_style",
             "debug.sidebar.visible",
+            "debug.sidebar.peer_rows",
             "debug.sidebar.projects",
             "debug.terminal.is_focused",
             "debug.terminal.read_text",
