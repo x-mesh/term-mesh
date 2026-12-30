@@ -46,24 +46,30 @@ pub(crate) struct AppResumer {
 impl AppResumer {
     /// Resume the app at `owner_pid` if the kernel suspended it.
     pub(crate) fn tick(&mut self, owner_pid: Option<u32>) {
-        let sample = owner_pid.and_then(sample);
-        let Some(waited) = self.observe(sample, pressure_level, Instant::now()) else {
-            return;
-        };
-        let Some(pid) = sample.map(|s| s.identity.pid) else {
-            return;
-        };
+        self.act(owner_pid.and_then(sample), pressure_level);
+    }
+
+    /// The result of the SIGCONT, when it was time to send one.
+    fn act(
+        &mut self,
+        sample: Option<Sample>,
+        pressure: impl FnOnce() -> Option<i32>,
+    ) -> Option<std::io::Result<()>> {
+        let waited = self.observe(sample, pressure, Instant::now())?;
+        let pid = sample?.identity.pid;
         // SAFETY: kill has no memory-safety preconditions.
         if unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) } == 0 {
             tracing::warn!(
                 "macOS suspended the app (PID {pid}) for lack of swap; sent SIGCONT after {:.1}s",
                 waited.as_secs_f64()
             );
+            Some(Ok(()))
         } else {
+            let error = std::io::Error::last_os_error();
             tracing::error!(
-                "macOS suspended the app (PID {pid}) for lack of swap; SIGCONT failed: {}",
-                std::io::Error::last_os_error()
+                "macOS suspended the app (PID {pid}) for lack of swap; SIGCONT failed: {error}"
             );
+            Some(Err(error))
         }
     }
 
@@ -250,6 +256,51 @@ mod tests {
         assert!(!running.signal_stopped && !running.swap_suspended);
         assert!(stopped.signal_stopped && !stopped.swap_suspended);
         assert_eq!(running.identity, stopped.identity);
+    }
+
+    /// A stopped process stands in for the app. Only the kernel can set the
+    /// suspension flag, so the test sets it in the sample.
+    #[test]
+    fn a_suspended_process_is_continued_and_a_gone_one_is_an_error() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) };
+        let reaches = |stopped: bool| {
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                sample(pid).is_some_and(|s| s.signal_stopped == stopped)
+            })
+        };
+        let stopped = reaches(true);
+        let suspended = sample(pid).map(|s| Sample {
+            swap_suspended: true,
+            signal_stopped: false,
+            ..s
+        });
+        let mut resumer = AppResumer::default();
+        let waiting = resumer.act(suspended, || Some(PRESSURE_CRITICAL));
+        let still_stopped = sample(pid).is_some_and(|s| s.signal_stopped);
+        let sent = resumer.act(suspended, || Some(NORMAL));
+        let continued = reaches(false);
+        let again = resumer.act(suspended, || Some(NORMAL));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut resumer = AppResumer::default();
+        let gone = resumer.act(suspended, || Some(NORMAL));
+        let after_error = resumer.act(suspended, || Some(NORMAL));
+        resumer.act(None, || Some(NORMAL));
+        let after_exit = resumer.act(suspended, || Some(NORMAL));
+
+        assert!(stopped && waiting.is_none() && still_stopped);
+        assert!(matches!(sent, Some(Ok(()))) && continued);
+        assert!(again.is_none());
+        let error = gone.unwrap().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+        assert!(after_error.is_none(), "a failed send is not repeated");
+        assert!(after_exit.is_some(), "a missing process clears the state");
     }
 
     #[test]
