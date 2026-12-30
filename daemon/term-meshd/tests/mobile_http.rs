@@ -2204,6 +2204,35 @@ async fn listener_control_binds_moves_and_stops() {
     assert!(!remote::listener_serving());
 }
 
+/// One whole reply from a connection that stays open, however it is split
+/// into packets.
+async fn read_one_reply(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> String {
+    let mut reply = Vec::new();
+    while !reply.ends_with(b"\r\n\r\n") {
+        reply.push(stream.read_u8().await.unwrap());
+    }
+    let mut reply = String::from_utf8(reply).unwrap();
+    let length = reply
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map(|(_, value)| value.trim().parse().unwrap())
+        .expect("a reply with a length");
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await.unwrap();
+    reply.push_str(std::str::from_utf8(&body).unwrap());
+    reply
+}
+
+#[tokio::test]
+async fn a_reply_split_across_packets_is_read_whole() {
+    let (mut near, mut far) = tokio::io::duplex(1);
+    let sent = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
+    let writer = tokio::spawn(async move { far.write_all(sent.as_bytes()).await.unwrap() });
+    assert_eq!(read_one_reply(&mut near).await, sent);
+    writer.await.unwrap();
+}
+
 /// A phone keeps its connection open between polls, so new settings must
 /// reach it there and not only on the next connection.
 #[tokio::test]
@@ -2225,9 +2254,7 @@ async fn new_logins_apply_to_a_connection_already_open() {
             "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nTailscale-User-Login: {LOGIN}\r\n\r\n"
         );
         stream.write_all(request.as_bytes()).await.unwrap();
-        let mut reply = vec![0; 4096];
-        let read = stream.read(&mut reply).await.unwrap();
-        String::from_utf8_lossy(&reply[..read]).into_owned()
+        read_one_reply(&mut stream).await
     };
     assert!(ask().await.starts_with("HTTP/1.1 200"));
     state.set_config(config("someone-else@example.com"));

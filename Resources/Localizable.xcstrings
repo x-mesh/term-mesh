@@ -4256,12 +4256,32 @@
         }
       }
     },
-    "Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve. Changes to these settings apply at once and keep your shells running.": {
+    "Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve.": {
       "localizations": {
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "모바일에 표시한 패널만 이 Mac의 내부 주소로 열 수 있습니다. 휴대폰은 Tailscale Serve로 연결합니다. 이 설정을 바꾸면 실행 중인 셸을 유지한 채 바로 적용됩니다."
+            "value": "모바일에 표시한 패널만 이 Mac의 내부 주소로 열 수 있습니다. 휴대폰은 Tailscale Serve로 연결합니다."
+          }
+        }
+      }
+    },
+    "Changes to these settings apply at once and keep your shells running.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 설정을 바꾸면 실행 중인 셸을 유지한 채 바로 적용됩니다."
+          }
+        }
+      }
+    },
+    "This background service is too old to change these settings while it runs. Changing them restarts it. If shells or agents are running in it, the restart ends them and you are asked first.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실행 중인 백그라운드 서비스가 이전 버전이라 이 설정을 바꾸려면 서비스를 다시 시작해야 합니다. 그 안에서 실행 중인 셸이나 에이전트가 있으면 다시 시작할 때 종료되므로 먼저 확인합니다."
           }
         }
       }

@@ -2556,7 +2556,14 @@ struct SettingsView: View {
 
             SettingsCardDivider()
 
-            SettingsCardNote("Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve. Changes to these settings apply at once and keep your shells running.")
+            SettingsCardNote("Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve.")
+            if case .read(let state, _)? = mobileListenerReport {
+                if state.configurable {
+                    SettingsCardNote("Changes to these settings apply at once and keep your shells running.")
+                } else {
+                    SettingsCardNote("This background service is too old to change these settings while it runs. Changing them restarts it. If shells or agents are running in it, the restart ends them and you are asked first.")
+                }
+            }
         }
 
         if mobileEnabled {
