@@ -20,8 +20,11 @@ Asserted:
 - a later link uses the same ssh process;
 - an approved port opens without a question right after a click or key press,
   and asks again without one; a web link does the same;
+- closing one of two panes on the host keeps the ssh process;
+- an ssh process that died is replaced for the next link, without asking for
+  the port again;
 - a link to a port nobody serves opens nothing and leaves no ssh behind;
-- closing the pane ends the ssh process.
+- closing the last pane ends the ssh process.
 
 With `TERMMESH_PEER_LINK_CLAUDE=<folder>`, the test also starts Claude Code in
 the pane, lets it print a link and clicks that link with the mouse. The folder
@@ -36,6 +39,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -218,7 +222,7 @@ def main() -> int:
             pane = result["panel_id"]
             wait("remote prompt", lambda: c.read_terminal_text(pane).strip())
 
-            def shell(command: str) -> str:
+            def shell(command: str, pane: str = pane) -> str:
                 done = uuid.uuid4().hex[:8]
                 c.send_surface(pane, f"{command}; echo 'D'{done}=$?\r")
                 wait(f"`{command}` ends", lambda: f"D{done}=" in c.read_terminal_text(pane))
@@ -279,6 +283,45 @@ def main() -> int:
             folder = os.environ.get(CLAUDE_ENV, "").strip()
             if folder:
                 click_in_claude(c, pane, folder, f"http://localhost:{port}/clicked", links)
+
+            # Both panes share the host connection the forward belongs to.
+            c.peer_open_remote_pane(ssh_target=host or "localhost", remote_sock_path=peer_socket)
+
+            def second_pane():
+                latest = c.peer_pane_status().get("last_open_result") or {}
+                return latest if latest.get("panel_id") != pane else None
+
+            other = wait("a second pane", second_pane, 60)
+            check(bool(other.get("ok")), f"a second pane of the host opens ({other})")
+            wait("the second pane's prompt", lambda: c.read_terminal_text(other["panel_id"]).strip())
+            opened_before = len(links()["opened"])
+            shell(f'"$BROWSER" "http://localhost:{port}/second-pane"', other["panel_id"])
+            wait("a link from the second pane", lambda: len(links()["opened"]) == opened_before + 1)
+            check([f["pid"] for f in links()["forwards"]] == [forward["pid"]], "the second pane uses the same ssh")
+            c.close_surface(other["panel_id"])
+            wait("the second pane closes", lambda: other["panel_id"] not in [s for _i, s, _f in c.list_surfaces()])
+            time.sleep(2)
+            check(
+                [f["pid"] for f in links()["forwards"]] == [forward["pid"]] and alive(forward["pid"]),
+                "closing one of two panes keeps the ssh process",
+            )
+
+            os.kill(forward["pid"], signal.SIGKILL)
+            wait("the forward to be gone", lambda: links()["forwards"] == [])
+            links(gesture=True)
+            state = links()
+            # Typed here, so that this pane's viewer is the latest one again.
+            shell(f'"$BROWSER" "http://localhost:{port}/reconnected"')
+            wait("a link after ssh died", lambda: len(links()["opened"]) == len(state["opened"]) + 1, 40)
+            # One Mac serves the port itself, so only the other port is offered.
+            check(
+                len(links()["questions"]) - len(state["questions"]) == (0 if host else 1),
+                "a new ssh process does not ask for the port again",
+            )
+            forward = links()["forwards"][0]
+            with urllib.request.urlopen(links()["opened"][-1], timeout=10) as page:
+                check(page.read().decode() == f"{marker} /reconnected", "the new ssh process reaches the host's server")
+            links(gesture=None)
 
             c.close_surface(pane)
             wait("the ssh process ends with the pane", lambda: not alive(forward["pid"]))
