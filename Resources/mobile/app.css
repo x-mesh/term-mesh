@@ -312,7 +312,7 @@ body.chat-mode .view-switch {
 
 .picker-row {
   display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr);
+  grid-template-columns: 4.5rem minmax(0, 1fr) auto;
   column-gap: 10px;
   align-items: center;
   width: 100%;
@@ -349,11 +349,22 @@ body.chat-mode .view-switch {
   white-space: nowrap;
 }
 
-.picker-name { font-weight: 550; }
-.picker-place { color: var(--muted); font-size: 13px; }
+.picker-name { grid-column: 2 / -1; font-weight: 550; }
+.picker-place { grid-row: 2; color: var(--muted); font-size: 13px; }
+
+.picker-when {
+  grid-row: 2;
+  grid-column: 3;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.picker-row.is-working .picker-when { color: var(--fg); }
 
 .picker-note {
-  grid-column: 2;
+  grid-column: 2 / -1;
   display: -webkit-box;
   overflow: hidden;
   margin-top: 2px;
@@ -721,7 +732,8 @@ body.chat-mode #send {
 }
 
 .chat-foot #chat-state { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#chat-state.is-working::before {
+#chat-state.is-working::before,
+.picker-row.is-working .picker-name::before {
   content: "";
   display: inline-block;
   width: 14px;
@@ -972,7 +984,8 @@ textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-c
 .send-status.error { color: var(--danger); }
 
 @media (prefers-reduced-motion: reduce) {
-  #chat-state.is-working::before { animation: none; }
+  #chat-state.is-working::before,
+  .picker-row.is-working .picker-name::before { animation: none; }
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
 

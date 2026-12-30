@@ -215,7 +215,7 @@ extension Workspace {
                 ttlSeconds: MobilePaneSync.ttlSeconds, appSocket: appSocket
             ) else { return nil }
             spec["workspace_id"] = id.uuidString
-            spec["workspace_title"] = self.title
+            spec["workspace_title"] = Self.mobileTitle(self.title)
             if let unread = attention[panelId] {
                 spec["attention"] = [
                     "id": unread.id.uuidString,
@@ -229,17 +229,24 @@ extension Workspace {
     }
 
     func mobileStableKey(panelId: UUID) -> String {
+        mobileOriginSurface(panelId: panelId) ?? panelId.uuidString
+    }
+
+    func mobileOriginSurface(panelId: UUID) -> String? {
         guard let surfaceID = terminalPanel(for: panelId)?.peerPaneSession?.originSurface.surfaceID,
-              !surfaceID.isEmpty else { return panelId.uuidString }
+              !surfaceID.isEmpty else { return nil }
         return surfaceID.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Claude animates a braille spinner in its title. Left in, the title
-    /// would differ at every poll and each one would be sent to the daemon.
+    /// Claude animates a spinner in its title: braille dots or a half-filled
+    /// circle. Left in, the title would differ at every poll and each one would
+    /// be sent to the daemon. The mark can also outlive the turn it stood for.
     nonisolated static func mobileTitle(_ title: String) -> String {
         String(title.drop { character in
             character.isWhitespace
-                || character.unicodeScalars.allSatisfy { (0x2800...0x28FF).contains($0.value) || $0.value == 0x2733 }
+                || character.unicodeScalars.allSatisfy { 
+                    (0x2800...0x28FF).contains($0.value) || (0x25D0...0x25D3).contains($0.value) || $0.value == 0x2733
+                }
         })
     }
 }

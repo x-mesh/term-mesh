@@ -506,6 +506,12 @@ impl UsageTracker {
     /// has not written one or the record belongs to an earlier process that
     /// held the same pid.
     pub fn session_for_pid(&self, pid: u32, proc_start: i64) -> Option<String> {
+        self.record_for_pid(pid, proc_start)
+            .map(|record| record.session_id)
+    }
+
+    /// Everything that record says, under the same conditions.
+    pub fn record_for_pid(&self, pid: u32, proc_start: i64) -> Option<ClaudeRecord> {
         let sessions_dir = self
             .state
             .lock()
@@ -777,13 +783,24 @@ fn record_session_start(state: &mut TrackerState, entry: &JsonlLine) {
 /// Parse an ISO-8601 UTC timestamp ("YYYY-MM-DDTHH:MM:SS(.sss)Z") to Unix
 /// seconds. Sub-second precision and the trailing 'Z' are ignored. Returns
 /// None if the prefix does not match the expected fixed-width layout.
+/// One `~/.claude/sessions/<pid>.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeRecord {
+    pub session_id: String,
+    /// `busy`, `waiting`, `idle`, or `shell` for an ended turn that left a
+    /// background command running. Absent in older versions.
+    pub status: Option<String>,
+    /// The conversation's title, absent while it is only a placeholder.
+    pub name: Option<String>,
+}
+
 /// What `~/.claude/sessions/<pid>.json` says the process `pid` is running.
 ///
 /// Claude Code rewrites the file when the process starts a new session
 /// (`/clear`). A record can outlive its process, so a reused pid can meet a
 /// stale one. `procStart` (UTC, second-granular) must match the
 /// live process's start or the record is ignored.
-fn claude_session_for_pid(sessions_dir: &Path, pid: u32, proc_start: i64) -> Option<String> {
+fn claude_session_for_pid(sessions_dir: &Path, pid: u32, proc_start: i64) -> Option<ClaudeRecord> {
     const START_TOLERANCE_SECS: i64 = 2;
     let raw = std::fs::read_to_string(sessions_dir.join(format!("{pid}.json"))).ok()?;
     let record: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -795,7 +812,16 @@ fn claude_session_for_pid(sessions_dir: &Path, pid: u32, proc_start: i64) -> Opt
         return None;
     }
     let session_id = record.get("sessionId")?.as_str()?;
-    (!session_id.is_empty()).then(|| session_id.to_string())
+    let text = |key: &str| {
+        let value = record.get(key)?.as_str()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
+    };
+    (!session_id.is_empty()).then(|| ClaudeRecord {
+        session_id: session_id.to_string(),
+        status: text("status"),
+        // `derived` is the directory name with a suffix.
+        name: text("name").filter(|_| text("nameSource").as_deref() != Some("derived")),
+    })
 }
 
 /// `Tue Oct 20 08:19:36 2026` (UTC) → Unix seconds.
@@ -1806,9 +1832,29 @@ mod tests {
         write_pid_record(dir.path(), 4242, "sess-live", "Tue Oct 20 08:19:36 2026");
         let start = iso8601_to_unix("2026-10-20T08:19:36Z").unwrap();
         assert_eq!(
-            claude_session_for_pid(dir.path(), 4242, start + 1).as_deref(),
-            Some("sess-live")
+            claude_session_for_pid(dir.path(), 4242, start + 1).map(|record| record.session_id),
+            Some("sess-live".to_string())
         );
+    }
+
+    #[test]
+    fn pid_record_carries_the_turn_status_and_a_chosen_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let start = iso8601_to_unix("2026-10-20T08:19:36Z").unwrap();
+        let read = |extra: &str| {
+            let record = format!(
+                r#"{{"pid":4242,"sessionId":"s","procStart":"Tue Oct 20 08:19:36 2026"{extra}}}"#
+            );
+            std::fs::write(dir.path().join("4242.json"), record).unwrap();
+            let record = claude_session_for_pid(dir.path(), 4242, start).unwrap();
+            (record.status, record.name)
+        };
+        assert_eq!(read(""), (None, None));
+        assert_eq!(
+            read(r#","status":"busy","name":"Fix login","nameSource":"auto""#),
+            (Some("busy".into()), Some("Fix login".into()))
+        );
+        assert_eq!(read(r#","name":"web-0d","nameSource":"derived""#).1, None);
     }
 
     #[test]

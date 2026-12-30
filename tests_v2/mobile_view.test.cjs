@@ -1124,6 +1124,43 @@ test('the root page lists panes by workspace with the waiting one first', async 
   assert.deepEqual(app.rows(), ['# web', 'build', 'ask', '# server', 'api'], 'a seen notification stops leading');
 });
 
+test('a row shows a spinner while its agent works and dates the last answer', async () => {
+  const at = new Date(2020, 11, 29, 15, 38);
+  const row = (state, answered) => listed('a', { activity: state && { state, answered_at: answered.toISOString() } });
+  const app = page([row('working', at), listed('b')], {}, {}, { path: '/' });
+  await settle();
+  const [, first, second] = app.nodes.get('picker-list').children;
+  const when = node => node.children[4];
+  assert.equal(first.classList.contains('is-working'), true);
+  assert.match(when(first).textContent, /^Working · .*Dec 29.*2020.*3:38/);
+  assert.equal(second.classList.contains('is-working'), false);
+  assert.equal(when(second).hidden, true, 'a pane with nothing to say keeps the space');
+
+  const now = new Date();
+  app.setTargets([row('idle', now), listed('b')]);
+  app.tick();
+  await settle();
+  assert.equal(first.classList.contains('is-working'), false);
+  assert.equal(when(first).textContent, now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }));
+  app.setTargets([row('waiting', now), listed('b')]);
+  app.tick();
+  await settle();
+  assert.match(when(first).textContent, /^Waiting for input · /);
+});
+
+test('a pane is named after its session unless someone named the pane', async () => {
+  const app = page([
+    listed('a', { title: 'Terminal', session_name: 'Fix login' }),
+    listed('b', { title: 'mine', session_name: 'Other work', custom_title: true }),
+    listed('c', { title: 'Terminal' }),
+  ], {}, {}, { path: '/' });
+  await settle();
+  assert.deepEqual(app.rows(), ['# web', 'Fix login', 'mine', 'Terminal']);
+  app.nodes.get('picker-search').value = 'login';
+  app.nodes.get('picker-search').dispatch('input');
+  assert.deepEqual(app.rows(), ['# web', 'Fix login']);
+});
+
 test('search and filters narrow the list', async () => {
   const app = page([
     listed('one', { cwd: '/work/payments' }),

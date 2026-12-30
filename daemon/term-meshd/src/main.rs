@@ -1467,8 +1467,11 @@ fn mobile_session_resolver(
             .collect();
         // The process's own record first; the cwd/start-time pairing only
         // when the CLI has not named its session.
+        let record = (info.cli == "claude")
+            .then(|| usage_tracker.record_for_pid(info.pid, info.proc_start_unix))
+            .flatten();
         let by_pid = match info.cli.as_str() {
-            "claude" => usage_tracker.session_for_pid(info.pid, info.proc_start_unix),
+            "claude" => record.as_ref().map(|record| record.session_id.clone()),
             "codex" => codex.as_ref().and_then(|c| c.session_for_pid(info.pid)),
             other => {
                 note(surface_id, format!("unsupported cli {other:?}"));
@@ -1521,8 +1524,22 @@ fn mobile_session_resolver(
         Some(http_mobile::PaneSession {
             cli: info.cli.clone(),
             session_id,
+            turn: record
+                .as_ref()
+                .and_then(|record| claude_turn_state(record.status.as_deref()?)),
+            name: record.and_then(|record| record.name),
         })
     })
+}
+
+/// None for a status this build does not know: no mark beats a wrong one.
+fn claude_turn_state(status: &str) -> Option<http_mobile::TurnState> {
+    match status {
+        "busy" => Some(http_mobile::TurnState::Working),
+        "waiting" => Some(http_mobile::TurnState::Waiting),
+        "idle" | "shell" => Some(http_mobile::TurnState::Idle),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

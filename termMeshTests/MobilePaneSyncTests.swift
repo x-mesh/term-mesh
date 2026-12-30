@@ -159,11 +159,13 @@ final class MobilePaneSyncTests: XCTestCase {
     func testASpinnerFrameDoesNotChangeTheTitle() {
         XCTAssertEqual(Workspace.mobileTitle("⠂ Fix login"), "Fix login")
         XCTAssertEqual(Workspace.mobileTitle("✳ Fix login"), "Fix login")
+        XCTAssertEqual(Workspace.mobileTitle("◐ Fix login"), "Fix login")
+        XCTAssertEqual(Workspace.mobileTitle("◑ Fix login"), "Fix login")
         XCTAssertEqual(Workspace.mobileTitle("한글 제목"), "한글 제목")
     }
 
     func testAWorkspaceListsItsPanesWithTheirPlaceAndNotification() throws {
-        let workspace = Workspace(title: "web")
+        let workspace = Workspace(title: "◐ web")
         let panelID = try XCTUnwrap(workspace.panels.keys.first)
         let unread = TerminalNotification(
             id: UUID(), tabId: workspace.id, surfaceId: panelID, title: "Claude", subtitle: "",
@@ -174,6 +176,8 @@ final class MobilePaneSyncTests: XCTestCase {
         XCTAssertEqual(listed.count, 1)
         XCTAssertEqual(spec["surface_id"] as? String, panelID.uuidString)
         XCTAssertEqual(spec["workspace_id"] as? String, workspace.id.uuidString)
+        XCTAssertEqual(spec["workspace_title"] as? String, "web")
+        XCTAssertEqual(spec["custom_title"] as? Bool, false)
         XCTAssertEqual(spec["ttl_secs"] as? Int, MobilePaneSync.ttlSeconds)
         let text = try XCTUnwrap((spec["attention"] as? [String: Any])?["text"] as? String)
         XCTAssertTrue(text.hasPrefix("Needs your input"))
