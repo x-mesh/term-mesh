@@ -49,6 +49,12 @@ pub struct PersistedWorkspace {
     pub id: Vec<u8>,
     pub name: String,
     pub is_default: bool,
+    /// Projects that claimed this workspace as theirs when their manifest was
+    /// published. Sorted. Empty for a workspace a person made, which is what
+    /// keeps the host from ever reclaiming one of those on its own. A manifest
+    /// names surfaces and no workspace, so this is the only durable link
+    /// between a Project and the workspace created for it.
+    pub project_ids: Vec<String>,
 }
 
 /// Wire shape: `id` as hex so the file stays human-inspectable (matching
@@ -59,6 +65,8 @@ struct PersistedWorkspaceJson {
     id: String,
     name: String,
     is_default: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    project_ids: Vec<String>,
 }
 
 impl From<&PersistedWorkspace> for PersistedWorkspaceJson {
@@ -67,6 +75,7 @@ impl From<&PersistedWorkspace> for PersistedWorkspaceJson {
             id: hex::encode(&w.id),
             name: w.name.clone(),
             is_default: w.is_default,
+            project_ids: w.project_ids.clone(),
         }
     }
 }
@@ -340,6 +349,7 @@ pub fn load(path: &Path) -> Vec<PersistedWorkspace> {
                 id,
                 name: entry.name,
                 is_default: entry.is_default,
+                project_ids: entry.project_ids,
             }),
             Err(e) => {
                 tracing::warn!(
@@ -433,6 +443,7 @@ pub fn boot(path: &Path, default_name_fallback: &str) -> Vec<PersistedWorkspace>
             id: random_peer_bytes(16),
             name: default_name_fallback.to_string(),
             is_default: true,
+            project_ids: Vec::new(),
         });
     } else if !entries.iter().any(|e| e.is_default) {
         if let Some(first) = entries.first_mut() {
@@ -455,6 +466,7 @@ pub fn boot(path: &Path, default_name_fallback: &str) -> Vec<PersistedWorkspace>
                 id: random_peer_bytes(16),
                 name,
                 is_default: false,
+                project_ids: Vec::new(),
             });
         }
     }
@@ -654,7 +666,42 @@ mod tests {
             id: random_peer_bytes(16),
             name: name.to_string(),
             is_default,
+            project_ids: Vec::new(),
         }
+    }
+
+    /// A file written before workspaces recorded their Projects has no
+    /// `project_ids`. It must load as a set of workspaces nobody claimed, not
+    /// as a corrupt file: that fallback replaces every workspace with one
+    /// default.
+    #[test]
+    fn a_file_without_project_ids_loads_as_unclaimed_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer-workspaces.json");
+        std::fs::write(
+            &path,
+            r#"[{"id":"00112233445566778899aabbccddeeff","name":"older","is_default":true}]"#,
+        )
+        .unwrap();
+
+        let loaded = load(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "older");
+        assert_eq!(loaded[0].project_ids, Vec::<String>::new());
+    }
+
+    #[test]
+    fn project_ids_survive_a_save_and_an_unclaimed_workspace_writes_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("peer-workspaces.json");
+        let mut claimed = sample("Project · demo", false);
+        claimed.project_ids = vec!["team:a".to_string(), "team:b".to_string()];
+        let entries = vec![sample("default", true), claimed];
+        save(&path, &entries).unwrap();
+
+        assert_eq!(load(&path), entries);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.matches("project_ids").count(), 1);
     }
 
     #[test]

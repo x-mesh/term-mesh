@@ -15,7 +15,7 @@
 //! `.await`, and mutations return owned snapshots so broadcasting happens
 //! outside the lock.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -1206,6 +1206,9 @@ pub struct WorkspaceEntry {
     /// Runtime-only marker for an intentionally empty durable session.
     /// Persisted workspaces boot with this false and keep legacy seeding.
     pub allows_empty: bool,
+    /// Projects that claimed this workspace; see
+    /// `PersistedWorkspace::project_ids`.
+    pub project_ids: BTreeSet<String>,
     pub store: LayoutStore,
 }
 
@@ -1411,6 +1414,10 @@ pub struct ProjectPresentationPruneReport {
     /// reference. Zero is the normal case for a record whose panes another
     /// manifest also names.
     pub terminated_surfaces: usize,
+    /// Workspaces the removed records had claimed and that held nothing
+    /// anyone used; on a dry run, the ones an apply would remove. See
+    /// `PeerHost::reclaim_orphaned_project_workspaces`.
+    pub workspaces_removed: Vec<WorkspaceResetEntry>,
     pub removed: Vec<ProjectPresentationStatus>,
     pub skipped: Vec<ProjectPresentationPruneSkip>,
 }
@@ -1797,6 +1804,7 @@ impl PeerHost {
                 id: super::connection::random_peer_bytes(16),
                 name: DAEMON_WORKSPACE.to_string(),
                 is_default: true,
+                project_ids: Vec::new(),
             }],
         )
     }
@@ -1857,6 +1865,7 @@ impl PeerHost {
                     name: entry.name,
                     is_default: entry.is_default,
                     allows_empty: false,
+                    project_ids: entry.project_ids.into_iter().collect(),
                     store,
                 },
             );
@@ -2450,9 +2459,14 @@ impl PeerHost {
     /// Selection: with `project_ids` the named records are candidates; without
     /// them only records whose working directory is gone. A record with any
     /// live surface is never removed, whichever way it was selected — a
-    /// project that is merely idle must stay resumable. Workspaces are never
-    /// touched. `apply = false` reports without writing; an applied prune
-    /// first copies the current file to a timestamped `.bak`.
+    /// project that is merely idle must stay resumable. `apply = false`
+    /// reports without writing; an applied prune first copies the current
+    /// file to a timestamped `.bak`.
+    ///
+    /// A workspace goes only when the removed records were the last to claim
+    /// it and it holds nothing anyone used; see
+    /// `reclaim_orphaned_project_workspaces`. Every other workspace is left
+    /// exactly as it was.
     ///
     /// Removing a record does drop its surfaces' last durable reference. A
     /// declared surface has no death watcher on purpose — its dead pane stays
@@ -2548,11 +2562,36 @@ impl PeerHost {
         }
 
         if !apply || removed.is_empty() {
+            let going: HashSet<&str> = removed
+                .iter()
+                .map(|status| status.project_id.as_str())
+                .collect();
+            let (live_projects, referenced) = Self::presentation_claims(
+                records
+                    .values()
+                    .filter(|record| !going.contains(record.project_id.as_str())),
+            );
+            // Every candidate passed with no live surface, or under `force`:
+            // an apply takes each surface no remaining record names.
+            let leaving: HashSet<Vec<u8>> = records
+                .values()
+                .filter(|record| going.contains(record.project_id.as_str()))
+                .flat_map(Self::presentation_surface_ids)
+                .filter(|surface_id| !referenced.contains(surface_id))
+                .collect();
+            drop(records);
+            let going: HashSet<String> = going.into_iter().map(String::from).collect();
+            let workspaces_removed = self
+                .orphaned_project_workspaces(&live_projects, &referenced, &leaving, Some(&going))
+                .into_iter()
+                .map(|(_, entry)| entry)
+                .collect();
             return Ok(ProjectPresentationPruneReport {
                 applied: false,
                 forced: force,
                 backup_path: None,
                 terminated_surfaces: 0,
+                workspaces_removed,
                 removed,
                 skipped,
             });
@@ -2609,6 +2648,7 @@ impl PeerHost {
                 forced: force,
                 backup_path: None,
                 terminated_surfaces: 0,
+                workspaces_removed: Vec::new(),
                 removed,
                 skipped,
             });
@@ -2627,6 +2667,7 @@ impl PeerHost {
                 forced: force,
                 backup_path,
                 terminated_surfaces: 0,
+                workspaces_removed: Vec::new(),
                 removed,
                 skipped,
             });
@@ -2721,12 +2762,18 @@ impl PeerHost {
                     .map_err(|_| "persistence_failed")?;
             }
         }
+        let pruned: HashSet<String> = removed
+            .iter()
+            .map(|status| status.project_id.clone())
+            .collect();
+        let workspaces_removed = self.reclaim_project_workspaces(Some(&pruned));
         self.broadcast_workspace_roster();
         Ok(ProjectPresentationPruneReport {
             applied: true,
             forced: force,
             backup_path,
             terminated_surfaces,
+            workspaces_removed,
             removed,
             skipped,
         })
@@ -3268,6 +3315,16 @@ impl PeerHost {
                 for surface in watched {
                     watchers_changed |= self.watch_presentation_surface(surface);
                 }
+                drop(_lifecycle_guards);
+                drop(_persist_guard);
+                // Here too: a record published before claims were recorded
+                // comes back unchanged each time its owner refreshes the
+                // host, and no other write would ever reach it.
+                self.claim_project_workspace(
+                    &project.project_id,
+                    &project.leader_surface_id,
+                    &seen_surfaces,
+                );
                 return Ok((existing_revision, watchers_changed, Vec::new()));
             }
             record.revision = revision;
@@ -3304,6 +3361,13 @@ impl PeerHost {
             .into_iter()
             .filter(|surface_id| !seen_surfaces.contains(surface_id))
             .collect();
+        drop(_lifecycle_guards);
+        drop(_persist_guard);
+        self.claim_project_workspace(
+            &project.project_id,
+            &project.leader_surface_id,
+            &seen_surfaces,
+        );
         Ok((revision, true, released))
     }
 
@@ -3485,6 +3549,7 @@ impl PeerHost {
                 id: e.id.clone(),
                 name: e.name.clone(),
                 is_default: e.is_default,
+                project_ids: e.project_ids.iter().cloned().collect(),
             })
             .collect();
         if let Err(e) = super::persist::save(&path, &entries) {
@@ -3635,6 +3700,7 @@ impl PeerHost {
                     name: title,
                     is_default: false,
                     allows_empty: false,
+                    project_ids: BTreeSet::new(),
                     store: LayoutStore {
                         root: None,
                         next_split_id: 1,
@@ -3668,6 +3734,226 @@ impl PeerHost {
         );
         self.schedule_layout_push(id.clone());
         id
+    }
+
+    /// Record that `project_id` lives in the workspace its leader pane is in,
+    /// when that workspace holds nothing but the manifest's own panes.
+    ///
+    /// The app gives a Project a workspace of its own and uses the pane it
+    /// was seeded with as the leader, so at publication that workspace holds
+    /// only what the manifest names. A leader placed anywhere else shares
+    /// its workspace with panes the manifest does not name, and that
+    /// workspace stays unclaimed: the default one, or one a person arranged.
+    ///
+    /// Called with no surface lifecycle lock held. Creating a workspace holds
+    /// `workspace_persistence` while it takes surface admission, and an
+    /// ensure holds admission while it takes a lifecycle lock, so taking
+    /// `workspace_persistence` under a lifecycle lock closes that ring. A
+    /// claim that lands after the publish is safe: until it does the
+    /// workspace is not a candidate for anything.
+    fn claim_project_workspace(
+        &self,
+        project_id: &str,
+        leader_surface_id: &[u8],
+        manifest_surfaces: &HashSet<Vec<u8>>,
+    ) {
+        let _persistence_guard = self.workspace_persistence.lock().unwrap();
+        let Some(workspace_id) = self.workspace_id_for_surface(leader_surface_id) else {
+            return;
+        };
+        let claimed = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .get_mut(&workspace_id)
+            .is_some_and(|entry| {
+                !entry.is_default
+                    && entry
+                        .store
+                        .surface_ids()
+                        .iter()
+                        .all(|surface_id| manifest_surfaces.contains(surface_id))
+                    && entry.project_ids.insert(project_id.to_string())
+            });
+        if claimed {
+            self.persist_workspaces();
+        }
+    }
+
+    /// The project ids that still have a manifest, and every surface those
+    /// manifests name.
+    fn presentation_claims<'a>(
+        records: impl Iterator<Item = &'a super::persist::PersistedProjectPresentation>,
+    ) -> (HashSet<String>, HashSet<Vec<u8>>) {
+        let mut live_projects = HashSet::new();
+        let mut referenced = HashSet::new();
+        for record in records {
+            live_projects.insert(record.project_id.clone());
+            referenced.extend(Self::presentation_surface_ids(record));
+        }
+        (live_projects, referenced)
+    }
+
+    /// Whether no viewer has looked at this pane or typed into it and no job
+    /// runs in it: the state of the shell a workspace is seeded with until
+    /// someone opens that workspace.
+    ///
+    /// The viewer and input times cross a handoff with the surface, so an
+    /// image that took over from another reads the same answer. One case does
+    /// not cross it: a viewer attached at the moment of the handoff that had
+    /// never typed leaves no time behind, and its pane reads as unused until
+    /// it attaches again.
+    ///
+    /// Text and keys the mobile page sends count as input here: see
+    /// `PtySurface::note_sent_input`.
+    fn is_unused_shell(&self, surface: &PtySurface) -> bool {
+        self.pty.attacher_count(&surface.surface_id) == 0
+            && self.pty.detached_at_ms(&surface.surface_id).is_none()
+            && surface.last_input_unix_ms().is_none()
+            // Unknown is not idle: a pane whose foreground cannot be read is
+            // kept.
+            && (!surface.is_live() || surface.foreground_workload_active() == Some(false))
+    }
+
+    /// Workspaces that outlived every Project that claimed them and hold
+    /// nothing anyone used, each with the count of shells its removal ends.
+    ///
+    /// `leaving` names surfaces a removal in progress is about to take, so a
+    /// dry run reads the layout as it will be. `only` narrows the answer to
+    /// workspaces one of those projects claimed.
+    fn orphaned_project_workspaces(
+        &self,
+        live_projects: &HashSet<String>,
+        referenced: &HashSet<Vec<u8>>,
+        leaving: &HashSet<Vec<u8>>,
+        only: Option<&HashSet<String>>,
+    ) -> Vec<(Vec<u8>, WorkspaceResetEntry)> {
+        let candidates: Vec<(Vec<u8>, String, Vec<SurfaceId>)> = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| {
+                !entry.is_default
+                    && !entry.project_ids.is_empty()
+                    && entry
+                        .project_ids
+                        .iter()
+                        .all(|project_id| !live_projects.contains(project_id))
+                    && only.is_none_or(|only| {
+                        entry
+                            .project_ids
+                            .iter()
+                            .any(|project_id| only.contains(project_id))
+                    })
+            })
+            .map(|entry| {
+                (
+                    entry.id.clone(),
+                    entry.name.clone(),
+                    entry.store.surface_ids(),
+                )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let surfaces: HashMap<Vec<u8>, Arc<PtySurface>> = self
+            .pty
+            .list()
+            .into_iter()
+            .map(|surface| (surface.surface_id.clone(), surface))
+            .collect();
+        let mut orphaned: Vec<(Vec<u8>, WorkspaceResetEntry)> = candidates
+            .into_iter()
+            .filter_map(|(id, name, panes)| {
+                let mut ended = 0;
+                for pane in panes.iter().filter(|pane| !leaving.contains(*pane)) {
+                    if referenced.contains(pane) {
+                        return None;
+                    }
+                    if let Some(surface) = surfaces.get(pane) {
+                        if !self.is_unused_shell(surface) {
+                            return None;
+                        }
+                        ended += 1;
+                    }
+                }
+                let entry = WorkspaceResetEntry {
+                    workspace_id: hex::encode(&id),
+                    name,
+                    surfaces: ended,
+                };
+                Some((id, entry))
+            })
+            .collect();
+        orphaned.sort_by(|a, b| (&a.1.name, &a.0).cmp(&(&b.1.name, &b.0)));
+        orphaned
+    }
+
+    /// Remove every workspace that outlived the Projects that claimed it.
+    ///
+    /// A manifest names surfaces and no workspace, so removing one leaves its
+    /// workspace behind unless the viewer that made it comes back with the
+    /// id. One that adopted the Project, or lost its state, never does. The
+    /// name then stayed in `peer-workspaces.json`, and every start seeded a
+    /// shell into it: one host carried 25 of them, from Projects that had
+    /// been gone for weeks.
+    ///
+    /// A start reaches this through `start_with_persisted_state`, which
+    /// keeps it between loading the manifests and seeding.
+    ///
+    /// Only a claimed workspace is ever a candidate, which leaves the
+    /// default one and every one a person made alone. A candidate still
+    /// stays if any pane in it was looked at, typed into or is running
+    /// something, or is named by a manifest that remains.
+    pub fn reclaim_orphaned_project_workspaces(&self) -> Vec<WorkspaceResetEntry> {
+        self.reclaim_project_workspaces(None)
+    }
+
+    fn reclaim_project_workspaces(
+        &self,
+        only: Option<&HashSet<String>>,
+    ) -> Vec<WorkspaceResetEntry> {
+        // Held from the decision to the removal: a publish takes it first,
+        // so no manifest can claim a workspace that is on its way out. An
+        // attach is not excluded, for the reason `prune_project_presentations`
+        // gives for liveness: a viewer that attaches in between loses a shell
+        // nothing had ever been typed into.
+        let _persist_guard = self.project_presentations_persistence.lock().unwrap();
+        let (live_projects, referenced) = {
+            let records = self.project_presentations.lock().unwrap();
+            Self::presentation_claims(records.values())
+        };
+        let mut removed = Vec::new();
+        for (workspace_id, entry) in
+            self.orphaned_project_workspaces(&live_projects, &referenced, &HashSet::new(), only)
+        {
+            if self.remove_workspace(&workspace_id).is_ok() {
+                tracing::info!(
+                    "peer workspace reclaimed: id={} surfaces_killed={} reason=project_gone",
+                    hex_prefix(&workspace_id),
+                    entry.surfaces
+                );
+                removed.push(entry);
+            }
+        }
+        removed
+    }
+
+    /// The rest of a start, once the workspaces are known and any layout a
+    /// previous image handed over is adopted: load what was persisted beside
+    /// `path`, remove the workspaces whose Projects are gone, and seed what
+    /// is left empty.
+    ///
+    /// One call because the order is the contract. The manifests have to be
+    /// loaded before anything is reclaimed, or every claimed workspace reads
+    /// as orphaned. Reclaiming has to come before seeding, or the seed brings
+    /// back the very shell this exists to stop.
+    pub fn start_with_persisted_state(self: &Arc<Self>, path: PathBuf) {
+        self.set_persist_path(path);
+        self.reclaim_orphaned_project_workspaces();
+        self.seed_empty_workspaces();
     }
 
     /// Restored identities contain no layout. Keep legacy behavior at boot;
@@ -5862,6 +6148,7 @@ mod tests {
                     name: "second".into(),
                     is_default: false,
                     allows_empty: false,
+                    project_ids: BTreeSet::new(),
                     store: store2,
                 },
             );
@@ -5906,6 +6193,7 @@ mod tests {
                     name: "second".into(),
                     is_default: false,
                     allows_empty: false,
+                    project_ids: BTreeSet::new(),
                     store: store_with(&["x", "y"]),
                 },
             );
@@ -6011,6 +6299,7 @@ mod tests {
                     name: "second".into(),
                     is_default: false,
                     allows_empty: false,
+                    project_ids: BTreeSet::new(),
                     store: store2,
                 },
             );
@@ -6081,6 +6370,7 @@ mod tests {
             id: sid(name),
             name: name.to_string(),
             is_default,
+            project_ids: Vec::new(),
         }
     }
 
@@ -6545,6 +6835,7 @@ mod tests {
                 name: format!("ws {index}"),
                 is_default: index == 0,
                 allows_empty: false,
+                project_ids: BTreeSet::new(),
                 store: LayoutStore::balanced_from_surfaces(&panes),
             };
             workspaces.insert(id.clone(), entry);
@@ -7014,6 +7305,7 @@ mod tests {
                     name: "second".into(),
                     is_default: false,
                     allows_empty: false,
+                    project_ids: BTreeSet::new(),
                     store: store2,
                 },
             );
@@ -8176,6 +8468,421 @@ mod tests {
         drop((named, also_named));
     }
 
+    const PROJECT_OWNER: [u8; 16] = [7; 16];
+
+    fn project_team(project_id: &str, leader_surface_id: &[u8]) -> peer_proto::v1::Team {
+        peer_proto::v1::Team {
+            name: project_id.to_string(),
+            team_uuid: format!("uuid-{project_id}"),
+            working_directory: "/tmp".to_string(),
+            leader_surface_id: leader_surface_id.to_vec(),
+            project_id: project_id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// A Project the way the app makes one: a workspace of its own, and the
+    /// pane that workspace was seeded with as its leader.
+    fn publish_project_in_its_own_workspace(
+        host: &Arc<PeerHost>,
+        project_id: &str,
+    ) -> (Vec<u8>, Vec<u8>) {
+        let workspace_id = host.create_workspace(format!("Project · {project_id}"));
+        let leader = workspace_surface_ids(host, &workspace_id)
+            .pop()
+            .expect("the workspace's seed pane");
+        assert_eq!(
+            host.upsert_project_presentation(
+                &[PROJECT_OWNER.to_vec()],
+                &project_team(project_id, &leader)
+            ),
+            Ok((1, true))
+        );
+        (workspace_id, leader)
+    }
+
+    /// What `server::serve` does with the state a stopped daemon left behind.
+    /// Read with `load`, not `boot`: `boot` also reads the process
+    /// environment, which other tests change.
+    fn cold_start(stopped: Arc<PeerHost>, workspaces_path: &Path) -> Arc<PeerHost> {
+        for surface in stopped.pty.list() {
+            stopped.pty.remove(&surface.surface_id);
+        }
+        drop(stopped);
+        let host = Arc::new(PeerHost::with_workspaces(
+            Arc::new(PtyManager::new()),
+            crate::peer::persist::load(workspaces_path),
+        ));
+        host.start_with_persisted_state(workspaces_path.to_path_buf());
+        host
+    }
+
+    fn workspace_titles(host: &PeerHost) -> Vec<String> {
+        host.list_workspaces()
+            .into_iter()
+            .map(|workspace| workspace.title)
+            .collect()
+    }
+
+    fn claimed_by(workspaces_path: &Path, title: &str) -> Option<Vec<String>> {
+        crate::peer::persist::load(workspaces_path)
+            .into_iter()
+            .find(|workspace| workspace.name == title)
+            .map(|workspace| workspace.project_ids)
+    }
+
+    fn removed_titles(entries: &[WorkspaceResetEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    /// Seeds are judged by what runs in their foreground, and a developer's
+    /// login shell holds it for a moment at every prompt.
+    fn plain_shell() -> crate::peer::surface::TestShellCmd {
+        crate::peer::surface::TestShellCmd::set("exec /bin/sh")
+    }
+
+    /// The shell a workspace was seeded with, once it sits at its prompt.
+    async fn seed_at_its_prompt(host: &PeerHost, workspace_id: &[u8]) -> Arc<PtySurface> {
+        let seed_id = workspace_surface_ids(host, workspace_id)
+            .pop()
+            .expect("seed pane");
+        let seed = host
+            .pty
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == seed_id)
+            .expect("seed surface");
+        for _ in 0..400 {
+            if seed.foreground_workload_active() == Some(false) {
+                return seed;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the seed shell never reached its prompt");
+    }
+
+    async fn wait_until_dead(host: &PeerHost, surface_id: &[u8]) {
+        for _ in 0..100 {
+            if !host.live_surface_ids().contains(surface_id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        panic!("the surface outlived its termination");
+    }
+
+    /// The manifest names surfaces and no workspace, so a prune that dropped
+    /// the record had nothing to find the workspace by. It stayed, and every
+    /// boot after that seeded a shell into it: 25 of them on one host by
+    /// 2026-12-30, each from a Project that no longer existed.
+    #[tokio::test]
+    async fn prune_removes_the_workspace_a_stale_project_claimed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let mine = host.create_workspace("mine".to_string());
+        let (workspace_id, leader) = publish_project_in_its_own_workspace(&host, "stale");
+        assert_eq!(
+            claimed_by(&workspaces_path, "Project · stale"),
+            Some(vec!["stale".to_string()])
+        );
+        assert_eq!(claimed_by(&workspaces_path, "mine"), Some(Vec::new()));
+        host.terminate_surface(&leader).unwrap();
+        wait_until_dead(&host, &leader).await;
+
+        let preview = host
+            .prune_stale_project_presentations(&["stale".into()], false)
+            .unwrap();
+        assert_eq!(
+            removed_titles(&preview.workspaces_removed),
+            vec!["Project · stale"]
+        );
+        assert!(workspace_titles(&host).contains(&"Project · stale".to_string()));
+
+        let report = host
+            .prune_stale_project_presentations(&["stale".into()], true)
+            .unwrap();
+        assert!(report.applied);
+        assert_eq!(
+            report.workspaces_removed,
+            vec![WorkspaceResetEntry {
+                workspace_id: hex::encode(&workspace_id),
+                name: "Project · stale".to_string(),
+                surfaces: 0,
+            }]
+        );
+        let titles = workspace_titles(&host);
+        assert!(!titles.contains(&"Project · stale".to_string()));
+        // A workspace no Project claimed is not the host's to remove.
+        assert!(titles.contains(&"mine".to_string()));
+        assert_eq!(workspace_surface_ids(&host, &mine).len(), 1);
+        assert_eq!(claimed_by(&workspaces_path, "Project · stale"), None);
+    }
+
+    /// A cold start loses every pane of the Project and seeds its workspace
+    /// with a fresh shell, so by the time the stale record is pruned the
+    /// workspace is not empty. That shell is the leak itself, not something
+    /// to preserve: nobody has looked at it or typed into it.
+    #[tokio::test]
+    async fn prune_after_a_cold_start_takes_the_unused_seed_with_the_workspace() {
+        let _shell = plain_shell();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let (workspace_id, _) = publish_project_in_its_own_workspace(&host, "stale");
+
+        let host = cold_start(host, &workspaces_path);
+        // Its manifest is still there, so it is seeded as it always was.
+        let seed = seed_at_its_prompt(&host, &workspace_id).await;
+
+        let report = host
+            .prune_stale_project_presentations(&["stale".into()], true)
+            .unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert_eq!(
+            report.workspaces_removed,
+            vec![WorkspaceResetEntry {
+                workspace_id: hex::encode(&workspace_id),
+                name: "Project · stale".to_string(),
+                surfaces: 1,
+            }]
+        );
+        assert!(!workspace_titles(&host).contains(&"Project · stale".to_string()));
+        assert!(!host.live_surface_ids().contains(&seed.surface_id));
+        assert_eq!(claimed_by(&workspaces_path, "Project · stale"), None);
+    }
+
+    /// The other side of the rule above. A viewer on the pane, a viewer that
+    /// came and left, a typed line, text sent from the mobile page, or a job
+    /// in the foreground each make the shell someone's, and a prune has no
+    /// authority over it.
+    #[tokio::test]
+    async fn a_seed_someone_used_keeps_its_workspace() {
+        let _shell = plain_shell();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let (watched_ws, _) = publish_project_in_its_own_workspace(&host, "watched");
+        let (left_ws, _) = publish_project_in_its_own_workspace(&host, "left");
+        let (typed_ws, _) = publish_project_in_its_own_workspace(&host, "typed");
+        let (busy_ws, _) = publish_project_in_its_own_workspace(&host, "busy");
+        let (sent_ws, _) = publish_project_in_its_own_workspace(&host, "sent");
+
+        let host = cold_start(host, &workspaces_path);
+        let watched = seed_at_its_prompt(&host, &watched_ws).await;
+        let left = seed_at_its_prompt(&host, &left_ws).await;
+        let typed = seed_at_its_prompt(&host, &typed_ws).await;
+        let busy = seed_at_its_prompt(&host, &busy_ws).await;
+        let sent = seed_at_its_prompt(&host, &sent_ws).await;
+        host.pty.note_attached(&watched.surface_id);
+        host.pty.note_attached(&left.surface_id);
+        host.pty.note_detached(&left.surface_id);
+        typed.note_interactive_input();
+        sent.note_sent_input();
+        busy.write_all(b"sleep 60\n").expect("start a job");
+        for _ in 0..400 {
+            if busy.foreground_workload_active() == Some(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(busy.foreground_workload_active(), Some(true));
+
+        let ids: Vec<String> = ["watched", "left", "typed", "busy", "sent"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let report = host.prune_stale_project_presentations(&ids, true).unwrap();
+        assert_eq!(report.removed.len(), 5);
+        assert_eq!(report.workspaces_removed, Vec::new());
+        assert_eq!(host.reclaim_orphaned_project_workspaces(), Vec::new());
+        let titles = workspace_titles(&host);
+        for project_id in &ids {
+            assert!(titles.contains(&format!("Project · {project_id}")));
+        }
+        let live = host.live_surface_ids();
+        for seed in [&watched, &left, &typed, &busy, &sent] {
+            assert!(live.contains(&seed.surface_id));
+        }
+    }
+
+    /// The owner's delete leaves the workspace to the owner: a viewer that
+    /// holds the id inspects it right after and reads a missing workspace as a
+    /// failed deletion. A viewer that holds no id never comes back for it, and
+    /// the next start is where the host stops bringing it back.
+    #[tokio::test]
+    async fn a_start_does_not_seed_a_workspace_whose_project_is_gone() {
+        let _shell = plain_shell();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let mine = host.create_workspace("mine".to_string());
+        let (_, leader) = publish_project_in_its_own_workspace(&host, "gone");
+        let (kept_ws, _) = publish_project_in_its_own_workspace(&host, "kept");
+
+        let released = host
+            .delete_project_presentation_with_released(&[PROJECT_OWNER.to_vec()], "gone")
+            .unwrap();
+        assert_eq!(released, Some(vec![leader]));
+        assert!(workspace_titles(&host).contains(&"Project · gone".to_string()));
+
+        let host = cold_start(host, &workspaces_path);
+        let titles = workspace_titles(&host);
+        assert!(!titles.contains(&"Project · gone".to_string()));
+        assert_eq!(claimed_by(&workspaces_path, "Project · gone"), None);
+        // One whose manifest is still there, and one a person made, are
+        // seeded exactly as before.
+        assert_eq!(workspace_surface_ids(&host, &kept_ws).len(), 1);
+        assert_eq!(workspace_surface_ids(&host, &mine).len(), 1);
+        assert_eq!(
+            claimed_by(&workspaces_path, "Project · kept"),
+            Some(vec!["kept".to_string()])
+        );
+        // The default workspace, `mine` and `Project · kept`: one shell each.
+        assert_eq!(host.pty.list().len(), 3);
+    }
+
+    /// An image that takes over from a running one adopts its layout, so a
+    /// workspace seeded by an earlier cold start arrives with that shell in
+    /// it. The start has to judge it by the same rule as a prune, or the
+    /// workspace survives every upgrade until the machine reboots.
+    #[tokio::test]
+    async fn a_start_reclaims_a_claimed_workspace_that_holds_only_an_unused_seed() {
+        let _shell = plain_shell();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let (workspace_id, _) = publish_project_in_its_own_workspace(&host, "gone");
+
+        let host = cold_start(host, &workspaces_path);
+        let seed = seed_at_its_prompt(&host, &workspace_id).await;
+        host.delete_project_presentation_with_released(&[PROJECT_OWNER.to_vec()], "gone")
+            .unwrap();
+        assert!(workspace_titles(&host).contains(&"Project · gone".to_string()));
+
+        let reclaimed = host.reclaim_orphaned_project_workspaces();
+        assert_eq!(removed_titles(&reclaimed), vec!["Project · gone"]);
+        assert_eq!(reclaimed[0].surfaces, 1);
+        assert!(!workspace_titles(&host).contains(&"Project · gone".to_string()));
+        assert!(!host.live_surface_ids().contains(&seed.surface_id));
+    }
+
+    /// A Project published by a daemon that did not record claims gets one the
+    /// next time its owner publishes. The app starts a publication after each
+    /// host refresh, and the manifest it sends then is unchanged.
+    #[tokio::test]
+    async fn republishing_an_unchanged_manifest_claims_its_workspace() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let (workspace_id, leader) = publish_project_in_its_own_workspace(&host, "older");
+        host.workspaces
+            .lock()
+            .unwrap()
+            .get_mut(&workspace_id)
+            .unwrap()
+            .project_ids
+            .clear();
+        host.persist_workspaces();
+        assert_eq!(
+            claimed_by(&workspaces_path, "Project · older"),
+            Some(Vec::new())
+        );
+
+        assert_eq!(
+            host.upsert_project_presentation(
+                &[PROJECT_OWNER.to_vec()],
+                &project_team("older", &leader)
+            ),
+            Ok((1, false))
+        );
+        assert_eq!(
+            claimed_by(&workspaces_path, "Project · older"),
+            Some(vec!["older".to_string()])
+        );
+    }
+
+    /// A leader placed in a workspace that already holds someone else's pane
+    /// did not get that workspace made for it. Claiming it would hand the
+    /// host a workspace a person arranged.
+    #[tokio::test]
+    async fn a_workspace_with_a_pane_the_manifest_does_not_name_is_not_claimed() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let mine = host.create_workspace("mine".to_string());
+        let leader = workspace_surface_ids(&host, &mine).pop().unwrap();
+        host.apply_control(WorkspaceControl {
+            kind: Some(workspace_control::Kind::SplitPane(
+                peer_proto::v1::SplitPaneRequest {
+                    pane_id: leader.clone(),
+                    orientation: "horizontal".into(),
+                },
+            )),
+        });
+        assert_eq!(workspace_surface_ids(&host, &mine).len(), 2);
+
+        assert_eq!(
+            host.upsert_project_presentation(
+                &[PROJECT_OWNER.to_vec()],
+                &project_team("guest", &leader)
+            ),
+            Ok((1, true))
+        );
+        assert_eq!(claimed_by(&workspaces_path, "mine"), Some(Vec::new()));
+
+        let report = host
+            .force_prune_project_presentations(&["guest".into()], true)
+            .unwrap();
+        assert_eq!(report.removed.len(), 1);
+        assert_eq!(report.workspaces_removed, Vec::new());
+        assert!(workspace_titles(&host).contains(&"mine".to_string()));
+    }
+
+    /// Two Projects can end up claiming one workspace. It goes with the last
+    /// of them, and a pane the survivor names is never weighed as unused.
+    #[tokio::test]
+    async fn a_workspace_two_projects_claimed_goes_with_the_last_one() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspaces_path = tmp.path().join("peer-workspaces.json");
+        let host = Arc::new(PeerHost::new(Arc::new(PtyManager::new())));
+        host.set_persist_path(workspaces_path.clone());
+        let (workspace_id, leader) = publish_project_in_its_own_workspace(&host, "first");
+        assert_eq!(
+            host.upsert_project_presentation(
+                &[PROJECT_OWNER.to_vec()],
+                &project_team("second", &leader)
+            ),
+            Ok((1, true))
+        );
+        assert_eq!(
+            claimed_by(&workspaces_path, "Project · first"),
+            Some(vec!["first".to_string(), "second".to_string()])
+        );
+
+        let report = host
+            .force_prune_project_presentations(&["first".into()], true)
+            .unwrap();
+        assert_eq!(report.workspaces_removed, Vec::new());
+        assert_eq!(workspace_surface_ids(&host, &workspace_id), vec![leader]);
+
+        let report = host
+            .force_prune_project_presentations(&["second".into()], true)
+            .unwrap();
+        assert_eq!(
+            removed_titles(&report.workspaces_removed),
+            vec!["Project · first"]
+        );
+        assert!(!workspace_titles(&host).contains(&"Project · first".to_string()));
+    }
+
     /// `all` has to finish the job in one call. A manifest whose leader lives
     /// in a named workspace is live until that workspace goes, so pruning
     /// manifests first skipped it as `live`, killed the leader moments later,
@@ -8214,6 +8921,7 @@ mod tests {
                     name: "Project · aic".into(),
                     is_default: false,
                     allows_empty: false,
+                    project_ids: BTreeSet::new(),
                     store,
                 },
             );
@@ -9240,6 +9948,7 @@ mod tests {
                 id: sid(&format!("workspace-{index}")),
                 name: format!("before-{index}"),
                 is_default: index == 0,
+                project_ids: Vec::new(),
             })
             .collect();
         let host = Arc::new(PeerHost::with_workspaces(
@@ -9317,6 +10026,7 @@ mod tests {
                     name: "second".into(),
                     is_default: false,
                     allows_empty: true,
+                    project_ids: BTreeSet::new(),
                     store: second,
                 },
             );
@@ -9375,11 +10085,13 @@ mod tests {
                 id: default_id.clone(),
                 name: DAEMON_WORKSPACE.into(),
                 is_default: true,
+                project_ids: Vec::new(),
             },
             PersistedWorkspace {
                 id: second_id.clone(),
                 name: "second".into(),
                 is_default: false,
+                project_ids: Vec::new(),
             },
         ];
         let adopted = Arc::new(PeerHost::with_workspaces(Arc::clone(&manager), entries));
@@ -9471,6 +10183,7 @@ mod tests {
                 id: default_id.clone(),
                 name: DAEMON_WORKSPACE.into(),
                 is_default: true,
+                project_ids: Vec::new(),
             }],
         ));
         adopted.adopt_layout(
