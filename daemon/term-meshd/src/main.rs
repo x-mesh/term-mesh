@@ -357,6 +357,7 @@ fn limit_malloc_arenas() {
 fn main() -> anyhow::Result<()> {
     // While this is still the only thread: it edits the environment.
     live_upgrade::take_inherited_env();
+    socket::take_control_listener()?;
     limit_malloc_arenas();
     async_main()
 }

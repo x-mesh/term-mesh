@@ -1435,6 +1435,80 @@ fn remove_owned_socket(path: &Path, owner: SocketIdentity) -> std::io::Result<bo
     Ok(true)
 }
 
+static CONTROL: std::sync::OnceLock<(std::sync::Weak<UnixListener>, u64, u64)> =
+    std::sync::OnceLock::new();
+static INHERITED_CONTROL: std::sync::Mutex<Option<(std::os::unix::net::UnixListener, u64, u64)>> =
+    std::sync::Mutex::new(None);
+pub(crate) const CONTROL_ENV: &str = "TERMMESH_REPLACEMENT_CONTROL_FD";
+
+pub(crate) fn copy_control_listener() -> std::io::Result<(OwnedFd, String)> {
+    use std::os::fd::AsFd;
+    let (weak, dev, ino) = CONTROL
+        .get()
+        .ok_or_else(|| std::io::Error::other("missing control listener"))?;
+    let listener = weak
+        .upgrade()
+        .ok_or_else(|| std::io::Error::other("control listener unavailable"))?;
+    let path = socket_identity(&default_socket_path())?;
+    if (path.device, path.inode) != (*dev, *ino) {
+        return Err(std::io::Error::other("control pathname changed"));
+    }
+    let fd = listener.as_fd().try_clone_to_owned()?;
+    let record = format!("{}:{dev}:{ino}", fd.as_raw_fd());
+    Ok((fd, record))
+}
+
+pub(crate) fn take_control_listener() -> std::io::Result<()> {
+    let Some(raw) = std::env::var_os(CONTROL_ENV) else {
+        return Ok(());
+    };
+    std::env::remove_var(CONTROL_ENV);
+    let mut fields = raw.to_str().unwrap_or("").split(':');
+    let fd = fields
+        .next()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|fd| *fd > 2)
+        .ok_or_else(|| std::io::Error::other("invalid control listener fd"))?;
+    let mut number = || {
+        fields
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| std::io::Error::other("invalid control socket identity"))
+    };
+    let (dev, ino) = (number()?, number()?);
+    if fields.next().is_some() {
+        return Err(std::io::Error::other("unexpected control socket field"));
+    }
+    crate::live_upgrade::set_control_inheritable(fd, false)?;
+    // Darwin returns ENOPROTOOPT for SO_ACCEPTCONN on AF_UNIX. The sender
+    // duplicates an actual UnixListener; check its type and bound pathname.
+    let mut kind: libc::c_int = 0;
+    let mut size = std::mem::size_of_val(&kind) as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(),
+            &mut size,
+        )
+    } != 0
+        || kind != libc::SOCK_STREAM
+    {
+        return Err(std::io::Error::other("expected listening socket"));
+    }
+    // The previous image passed a dedicated duplicate, before runtime initialization.
+    let listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
+    if listener.local_addr()?.as_pathname() != Some(default_socket_path().as_path()) {
+        return Err(std::io::Error::other("control listener path mismatch"));
+    }
+    *INHERITED_CONTROL
+        .lock()
+        .map_err(|_| std::io::Error::other("control listener lock poisoned"))? =
+        Some((listener, dev, ino));
+    Ok(())
+}
+
 pub async fn serve(
     path: PathBuf,
     monitor_rx: watch::Receiver<Option<SystemSnapshot>>,
@@ -1459,10 +1533,26 @@ pub async fn serve(
     mut shutdown_rx: watch::Receiver<bool>,
     started: watch::Sender<bool>,
 ) -> anyhow::Result<()> {
-    clear_stale_socket_entry(&path)?;
-
-    let listener = bind_with_tight_umask(&path)?;
-    let socket_owner = socket_identity(&path)?;
+    let inherited = INHERITED_CONTROL
+        .lock()
+        .map_err(|_| std::io::Error::other("control listener lock poisoned"))?
+        .take();
+    let (listener, socket_owner) = if let Some((inherited, dev, ino)) = inherited {
+        let owner = socket_identity(&path)?;
+        if (owner.device, owner.inode) != (dev, ino) {
+            anyhow::bail!("inherited control pathname changed")
+        }
+        (UnixListener::from_std(inherited)?, owner)
+    } else {
+        clear_stale_socket_entry(&path)?;
+        (bind_with_tight_umask(&path)?, socket_identity(&path)?)
+    };
+    let listener = Arc::new(listener);
+    let _ = CONTROL.set((
+        Arc::downgrade(&listener),
+        socket_owner.device,
+        socket_owner.inode,
+    ));
     harden_socket_permissions(&path);
     tracing::info!("listening on {}", path.display());
 

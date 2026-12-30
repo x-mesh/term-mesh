@@ -380,9 +380,12 @@ const OWN_BINARY: &str = env!("CARGO_BIN_EXE_term-meshd");
 
 #[test]
 fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
+    use std::os::unix::fs::MetadataExt;
     let undisturbed = Host::start(&[]);
     let host = Host::start(&[]);
     let before = host.wait_for_output(30_000);
+    let listener_path = host.root.join("term-meshd.sock");
+    let initial_inode = std::fs::metadata(&listener_path).unwrap().ino();
     let daemon_pid = host.status()["pid"].clone();
     let image_started = host.status()["image_started_at_ms"].clone();
     assert!(image_started.as_u64().is_some(), "{image_started}");
@@ -393,6 +396,10 @@ fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
     host.wait("the new image", || host.call("ping", json!({})).is_some());
 
     let status = host.status();
+    assert_eq!(
+        std::fs::metadata(&listener_path).unwrap().ino(),
+        initial_inode
+    );
     assert_eq!(status["pid"], daemon_pid, "same process");
     // The pid stays, so the start time is what tells the new image apart.
     assert_ne!(status["image_started_at_ms"], image_started, "a new image");
