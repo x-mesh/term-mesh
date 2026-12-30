@@ -104,15 +104,18 @@ def run(c: termmesh, peer: PeerClient) -> None:
     base = wait("the host's rows", lambda: len(order(first)) == 4 and order(first), 60)
     wait("the rows to be drawn", lambda: all("x" in row for row in rows(first)))
     time.sleep(1)
+    # The daemon sends its built-in workspace first and the rest by title.
     built_in = base[0]
+    if base[1:] != ["one", "three", "two"]:
+        raise termmeshError(f"unexpected host order: {base}")
 
-    drop(first, "one", first, "three", 1)
-    expect(first, [built_in, "two", "three", "one"], "a row with no mirror moves down")
+    drop(first, "one", first, "two", 1)
+    expect(first, [built_in, "three", "two", "one"], "a row with no mirror moves down")
     drop(first, "one", first, built_in, -1)
-    expect(first, ["one", built_in, "two", "three"], "and up")
+    expect(first, ["one", built_in, "three", "two"], "and up")
 
     peer.create_workspace("four")
-    expect(first, ["one", built_in, "two", "three", "four"], "a roster update keeps the order")
+    expect(first, ["one", built_in, "three", "two", "four"], "a roster update keeps the order")
 
     row = next(r for r in rows(first) if r["title"] == "two")
     mouse(MOVED, row["x"], row["y"])
