@@ -43,6 +43,27 @@ enum PeerLinkRoute: Equatable {
     }
 }
 
+/// When a link opens without a question.
+enum PeerLinkConsent {
+    /// A link opens without a question this long after the user clicked or
+    /// typed in the pane that asked for it.
+    static let gestureWindow: TimeInterval = 5
+
+    /// `sinceInput`: seconds since the last click and the last key press.
+    static func isRecent(sinceInput: [TimeInterval]) -> Bool {
+        sinceInput.contains { $0 < gestureWindow }
+    }
+
+    /// `portApproved`: the user agreed to connect this port before.
+    static func asksFirst(
+        _ route: PeerLinkRoute, gesture: Bool, paneIsOnThisMac: Bool, portApproved: Bool
+    ) -> Bool {
+        if paneIsOnThisMac { return false }
+        if case .loopback = route { return !(gesture && portApproved) }
+        return !gesture
+    }
+}
+
 /// Opens links from panes on this Mac. A link to the pane's own machine goes
 /// through an SSH forward that lives as long as the host connection.
 @MainActor
@@ -68,22 +89,23 @@ final class PeerLinkOpener {
     private var approved: Set<ForwardKey> = []
     private var isAsking = false
 
-    /// A link opens without a question this long after the user clicked or
-    /// typed in the pane that asked for it.
-    private static let gestureWindow: TimeInterval = 5
-
     func open(_ value: String, session: PeerPaneSession) {
         let route = PeerLinkRoute.of(value)
-        let gesture = Self.userJustActed(in: session)
+        let isOnThisMac = session.originSpec.targetsThisMac
         #if DEBUG
+        let gesture = debugGesture ?? Self.userJustActed(in: session)
         dlog("link.open route=\(route) gesture=\(gesture) host=\(session.lease.key)")
+        #else
+        let gesture = Self.userJustActed(in: session)
         #endif
         switch route {
         case .refused:
             RemoteWorkLog.info("Link from \(session.lease.key) refused: not a web link")
         case .direct(let url):
-            openDirect(url, askFirst: !gesture && !session.originSpec.targetsThisMac)
-        case .loopback(let url, _) where session.originSpec.targetsThisMac:
+            openDirect(url, askFirst: PeerLinkConsent.asksFirst(
+                route, gesture: gesture, paneIsOnThisMac: isOnThisMac, portApproved: false
+            ))
+        case .loopback(let url, _) where isOnThisMac:
             openDirect(url, askFirst: false)
         case .loopback(let url, let port):
             guard let tunnel = session.lease.tunnel, !tunnel.sshTarget.isEmpty else {
@@ -95,7 +117,9 @@ final class PeerLinkOpener {
             let host = Host(target: tunnel.sshTarget, port: tunnel.port)
             holders[host, default: []].insert(ObjectIdentifier(session.lease))
             let key = ForwardKey(host: host, remotePort: port)
-            if gesture, approved.contains(key) {
+            if !PeerLinkConsent.asksFirst(
+                route, gesture: gesture, paneIsOnThisMac: false, portApproved: approved.contains(key)
+            ) {
                 connect(key, identityFile: tunnel.identityFile, urls: [url])
                 return
             }
@@ -226,9 +250,9 @@ final class PeerLinkOpener {
               let view = NSApp.keyWindow?.firstResponder as? GhosttyNSView,
               let id = view.terminalSurface?.id,
               PaneFileTransfer.terminalPanel(id: id)?.1.peerPaneSession === session else { return false }
-        return [CGEventType.leftMouseUp, .keyDown].contains {
-            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < gestureWindow
-        }
+        return PeerLinkConsent.isRecent(sinceInput: [CGEventType.leftMouseUp, .keyDown].map {
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
+        })
     }
 
     private static func display(_ url: URL) -> String {
@@ -290,6 +314,8 @@ final class PeerLinkOpener {
     /// asked, so a test needs neither a browser nor a click.
     var debugRecordsLinks = false
     var debugAccepts = false
+    /// Stands in for the click or key press, which a socket cannot make.
+    var debugGesture: Bool?
     private var debugOpened: [String] = []
     private var debugQuestions: [String] = []
 

@@ -66,14 +66,16 @@ extension TerminalController {
 
     #if DEBUG
     /// `debug.link_open`: record the links panes ask to open instead of opening
-    /// them (`record`), answer the questions with yes (`accept`), and report
-    /// both together with the running port forwards.
+    /// them (`record`), answer the questions with yes (`accept`), say whether the
+    /// user just acted in the pane (`gesture`, null for the real answer), and
+    /// report links and questions together with the running port forwards.
     func v2DebugLinkOpen(params: [String: Any]) -> V2CallResult {
         var status: [String: Any]?
         let completed = v2MainExec {
             let opener = PeerLinkOpener.shared
             if let record = params["record"] as? Bool { opener.debugRecordsLinks = record }
             if let accept = params["accept"] as? Bool { opener.debugAccepts = accept }
+            if let gesture = params["gesture"] { opener.debugGesture = gesture as? Bool }
             status = opener.debugStatus()
         }
         guard completed, let status else { return .err(code: "timeout", message: "Main thread busy", data: nil) }

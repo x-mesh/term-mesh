@@ -50,6 +50,38 @@ final class PeerLinkOpenerTests: XCTestCase {
         }
     }
 
+    private func asks(_ text: String, gesture: Bool, onThisMac: Bool = false, approved: Bool = false) -> Bool {
+        PeerLinkConsent.asksFirst(
+            PeerLinkRoute.of(text), gesture: gesture, paneIsOnThisMac: onThisMac, portApproved: approved
+        )
+    }
+
+    func testARemotePortOpensUnaskedOnlyWhenApprovedAndTheUserJustActed() {
+        let link = "http://localhost:3000/"
+        XCTAssertFalse(asks(link, gesture: true, approved: true))
+        XCTAssertTrue(asks(link, gesture: false, approved: true))
+        XCTAssertTrue(asks(link, gesture: true, approved: false))
+        XCTAssertTrue(asks(link, gesture: false, approved: false))
+    }
+
+    func testARemoteWebLinkOpensUnaskedOnlyWhenTheUserJustActed() {
+        XCTAssertFalse(asks("https://example.com/", gesture: true))
+        XCTAssertTrue(asks("https://example.com/", gesture: false))
+    }
+
+    func testAPaneOfThisMacNeverAsks() {
+        for link in ["http://localhost:3000/", "https://example.com/"] {
+            XCTAssertFalse(asks(link, gesture: false, onThisMac: true), link)
+        }
+    }
+
+    func testAClickOrKeyPressCountsForAFewSeconds() {
+        let window = PeerLinkConsent.gestureWindow
+        XCTAssertTrue(PeerLinkConsent.isRecent(sinceInput: [0, 900]))
+        XCTAssertTrue(PeerLinkConsent.isRecent(sinceInput: [900, window - 0.1]))
+        XCTAssertFalse(PeerLinkConsent.isRecent(sinceInput: [window, 900]))
+    }
+
     func testForwardArgumentsNameTheOwnerAndStayOnLoopback() throws {
         let arguments = try PeerLinkForward.arguments(
             target: "me@host", sshPort: 2222, identityFile: nil, remotePort: 3000, localPort: 3000, owner: 4242
