@@ -187,13 +187,15 @@ struct VerticalTabsSidebar: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     .frame(minHeight: proxy.size.height, alignment: .top)
+                    // Inside the scrolled content: a background of the
+                    // ScrollView itself has no enclosing scroll view.
+                    .background(
+                        SidebarScrollViewResolver { scrollView in
+                            dragAutoScrollController.attach(scrollView: scrollView)
+                        }
+                        .frame(width: 0, height: 0)
+                    )
                 }
-                .background(
-                    SidebarScrollViewResolver { scrollView in
-                        dragAutoScrollController.attach(scrollView: scrollView)
-                    }
-                    .frame(width: 0, height: 0)
-                )
                 .overlay(alignment: .top) {
                     // Double-click the sidebar title-bar area to zoom the
                     // window, matching the panel top-bar behaviour.
