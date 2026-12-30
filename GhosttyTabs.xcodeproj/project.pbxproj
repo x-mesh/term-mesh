@@ -13,6 +13,7 @@
 		UPRG00000000000000000004 /* UpdateProgressApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000013 /* UpdateProgressApp.swift */; };
 		UPRG00000000000000000005 /* update-progress in Copy CLI */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000014 /* update-progress */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		UPRG00000000000000000006 /* UpdateProgressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000015 /* UpdateProgressTests.swift */; };
+		PWOR00000000000000000002 /* PeerWorkspaceOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PWOR00000000000000000012 /* PeerWorkspaceOrderTests.swift */; };
 			PPSH00000000000000000001 /* PeerPortShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPSH00000000000000000003 /* PeerPortShare.swift */; };
 			PPSH00000000000000000002 /* PeerPortShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PPSH00000000000000000004 /* PeerPortShareTests.swift */; };
 			L10N00000000000000000002 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = L10N00000000000000000001 /* Localizable.xcstrings */; };
@@ -28,6 +29,7 @@
 			CVB00003 /* CommandPaletteOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00003 /* CommandPaletteOverlay.swift */; };
 			CVB00004 /* FileDropOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00004 /* FileDropOverlay.swift */; };
 			CVB00005 /* SidebarDragDrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00005 /* SidebarDragDrop.swift */; };
+			PWOR00000000000000000001 /* PeerWorkspaceOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = PWOR00000000000000000011 /* PeerWorkspaceOrder.swift */; };
 			CVB00006 /* SidebarTabItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00006 /* SidebarTabItem.swift */; };
 			CVB00007 /* SidebarViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00007 /* SidebarViews.swift */; };
 			CVB00008 /* MenuBarExtra.swift in Sources */ = {isa = PBXBuildFile; fileRef = CVS00008 /* MenuBarExtra.swift */; };
@@ -545,6 +547,7 @@
 		UPRG00000000000000000013 /* UpdateProgressApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateProgressApp.swift; sourceTree = "<group>"; };
 		UPRG00000000000000000014 /* update-progress */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "update-progress"; sourceTree = BUILT_PRODUCTS_DIR; };
 		UPRG00000000000000000015 /* UpdateProgressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateProgressTests.swift; sourceTree = "<group>"; };
+		PWOR00000000000000000012 /* PeerWorkspaceOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceOrderTests.swift; sourceTree = "<group>"; };
 			A5001000 /* term-mesh.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = term-mesh.app; sourceTree = BUILT_PRODUCTS_DIR; };
 			F1000002A1B2C3D4E5F60718 /* termMeshTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = termMeshTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 			7E7E6EF344A568AC7FEE3715 /* termMeshUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = termMeshUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -563,6 +566,7 @@
 			CVS00003 /* CommandPaletteOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommandPaletteOverlay.swift; sourceTree = "<group>"; };
 			CVS00004 /* FileDropOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileDropOverlay.swift; sourceTree = "<group>"; };
 			CVS00005 /* SidebarDragDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarDragDrop.swift; sourceTree = "<group>"; };
+			PWOR00000000000000000011 /* PeerWorkspaceOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceOrder.swift; sourceTree = "<group>"; };
 			CVS00006 /* SidebarTabItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarTabItem.swift; sourceTree = "<group>"; };
 			CVS00007 /* SidebarViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarViews.swift; sourceTree = "<group>"; };
 			CVS00008 /* MenuBarExtra.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarExtra.swift; sourceTree = "<group>"; };
@@ -1158,6 +1162,7 @@
 					CVS00003 /* CommandPaletteOverlay.swift */,
 					CVS00004 /* FileDropOverlay.swift */,
 					CVS00005 /* SidebarDragDrop.swift */,
+					PWOR00000000000000000011 /* PeerWorkspaceOrder.swift */,
 					CVS00006 /* SidebarTabItem.swift */,
 					CVS00007 /* SidebarViews.swift */,
 					CVS00008 /* MenuBarExtra.swift */,
@@ -1613,6 +1618,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				DSRT00000000000000006 /* DetachedShellRecoveryTests.swift */,
 				BRNT00000000000000006 /* BrewReleaseNotesTests.swift */,
 				UPRG00000000000000000015 /* UpdateProgressTests.swift */,
+				PWOR00000000000000000012 /* PeerWorkspaceOrderTests.swift */,
 				NARS00000000000000006 /* NativeAgentResumeTests.swift */,
 				RAPT00000000000000006 /* RemoteAdoptedPanesTests.swift */,
 				SRIT00000000000000006 /* SessionRestoreIdentityTests.swift */,
@@ -1822,6 +1828,7 @@ A1760000000000000000000C /* ReviewBoardMergeRunnerTests.swift */,
 					CVB00003 /* CommandPaletteOverlay.swift in Sources */,
 					CVB00004 /* FileDropOverlay.swift in Sources */,
 					CVB00005 /* SidebarDragDrop.swift in Sources */,
+					PWOR00000000000000000001 /* PeerWorkspaceOrder.swift in Sources */,
 					CVB00006 /* SidebarTabItem.swift in Sources */,
 					CVB00007 /* SidebarViews.swift in Sources */,
 					CVB00008 /* MenuBarExtra.swift in Sources */,
@@ -2242,6 +2249,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				DSRT00000000000000003 /* DetachedShellRecoveryTests.swift in Sources */,
 				BRNT00000000000000003 /* BrewReleaseNotesTests.swift in Sources */,
 				UPRG00000000000000000006 /* UpdateProgressTests.swift in Sources */,
+				PWOR00000000000000000002 /* PeerWorkspaceOrderTests.swift in Sources */,
 				NARS00000000000000003 /* NativeAgentResumeTests.swift in Sources */,
 				RAPT00000000000000003 /* RemoteAdoptedPanesTests.swift in Sources */,
 				SRIT00000000000000003 /* SessionRestoreIdentityTests.swift in Sources */,

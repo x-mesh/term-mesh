@@ -159,7 +159,8 @@ struct VerticalTabsSidebar: View {
                             SidebarRemoteHostsSection(
                                 store: remoteHostStore,
                                 remoteRestoreState: remoteProjectRestoreState,
-                                usesSeparatedPresentation: sidebarSeparatedSectionsEnabled
+                                usesSeparatedPresentation: sidebarSeparatedSectionsEnabled,
+                                dragAutoScrollController: dragAutoScrollController
                             )
                             .equatable()
                         case .project:
@@ -855,6 +856,7 @@ enum SidebarLayoutSettings {
     static let localTabsCollapsedKey = "sidebar.section.localTabs.collapsed"
     static let remoteHostsCollapsedKey = "sidebar.section.remoteHosts.collapsed"
     static let collapsedHostKeysKey = "sidebar.remoteHost.collapsedKeys"
+    static let hostWorkspaceOrdersKey = "sidebar.remoteHost.workspaceOrders"
 
     /// Last user-committed sidebar width (saved on drag end only, so
     /// transient window-resize clamps never overwrite user intent).
@@ -883,6 +885,16 @@ enum SidebarLayoutSettings {
         var keys = collapsedHostKeys()
         if collapsed { keys.insert(hostKey) } else { keys.remove(hostKey) }
         UserDefaults.standard.set(Array(keys).sorted(), forKey: collapsedHostKeysKey)
+    }
+
+    /// Workspace ids in display order, by stable host key. Only hosts whose
+    /// rows were moved have an entry.
+    static func hostWorkspaceOrders() -> [String: [Data]] {
+        UserDefaults.standard.dictionary(forKey: hostWorkspaceOrdersKey) as? [String: [Data]] ?? [:]
+    }
+
+    static func setHostWorkspaceOrders(_ orders: [String: [Data]]) {
+        UserDefaults.standard.set(orders, forKey: hostWorkspaceOrdersKey)
     }
 }
 
@@ -1100,6 +1112,7 @@ struct SidebarRemoteHostsSection: View, Equatable {
     @ObservedObject private var hostStats = PeerHostStatsStore.shared
     @ObservedObject var remoteRestoreState: SidebarRemoteProjectRestoreState
     let usesSeparatedPresentation: Bool
+    let dragAutoScrollController: SidebarDragAutoScrollController
     @StableAppStorage(SidebarLayoutSettings.remoteHostsCollapsedKey)
     private var isCollapsed = false
     /// Non-nil presents the add/edit sheet.
@@ -1219,6 +1232,8 @@ struct SidebarRemoteHostsSection: View, Equatable {
                                 usesSeparatedPresentation: usesSeparatedPresentation,
                                 paneExpansionCommand: paneExpansionCommand,
                                 expandSignal: store.expandSignal,
+                                workspaceOrder: store.workspaceOrders[host.id] ?? [],
+                                dragAutoScrollController: dragAutoScrollController,
                                 diskWarningText: host.isConnected
                                     ? hostStats.stats(for: host.paneHostSpec.hostKey)?.diskWarningText
                                     : nil,
@@ -2915,11 +2930,14 @@ struct RemoteHostGroupView: View, Equatable {
     let usesSeparatedPresentation: Bool
     let paneExpansionCommand: PeerPaneExpansionCommand
     let expandSignal: RemoteHostStore.ExpandSignal
+    let workspaceOrder: [Data]
+    let dragAutoScrollController: SidebarDragAutoScrollController
     let diskWarningText: String?
     @ObservedObject var restoreState: SidebarRemoteProjectRestoreState
     /// Opens the shared add/edit sheet (owned by the section view).
     let onEdit: (PeerHostEditorContext) -> Void
     @State private var isExpanded: Bool
+    @State private var workspaceDropTarget: PeerWorkspaceDropTarget?
     @State private var showDeleteConfirm = false
     @State private var showForceDisconnectConfirm = false
     @State private var showDaemonRestartConfirm = false
@@ -2937,6 +2955,8 @@ struct RemoteHostGroupView: View, Equatable {
          usesSeparatedPresentation: Bool,
          paneExpansionCommand: PeerPaneExpansionCommand,
          expandSignal: RemoteHostStore.ExpandSignal,
+         workspaceOrder: [Data],
+         dragAutoScrollController: SidebarDragAutoScrollController,
          diskWarningText: String?,
          restoreState: SidebarRemoteProjectRestoreState,
          onEdit: @escaping (PeerHostEditorContext) -> Void) {
@@ -2945,6 +2965,8 @@ struct RemoteHostGroupView: View, Equatable {
         self.usesSeparatedPresentation = usesSeparatedPresentation
         self.paneExpansionCommand = paneExpansionCommand
         self.expandSignal = expandSignal
+        self.workspaceOrder = workspaceOrder
+        self.dragAutoScrollController = dragAutoScrollController
         self.diskWarningText = diskWarningText
         self.restoreState = restoreState
         self.onEdit = onEdit
@@ -2957,6 +2979,7 @@ struct RemoteHostGroupView: View, Equatable {
             && lhs.usesSeparatedPresentation == rhs.usesSeparatedPresentation
             && lhs.paneExpansionCommand == rhs.paneExpansionCommand
             && lhs.expandSignal == rhs.expandSignal
+            && lhs.workspaceOrder == rhs.workspaceOrder
             && lhs.diskWarningText == rhs.diskWarningText
             && lhs.restoreState === rhs.restoreState
     }
@@ -3421,6 +3444,21 @@ struct RemoteHostGroupView: View, Equatable {
         return host.workspaces.isEmpty && offeredProjects.isEmpty
     }
 
+    private func workspaceRow(_ workspace: WorkspaceSummary, siblings: [WorkspaceSummary]) -> some View {
+        RemoteWorkspaceRowView(
+            workspace: workspace,
+            host: host,
+            store: store,
+            usesSeparatedPresentation: usesSeparatedPresentation,
+            paneExpansionCommand: paneExpansionCommand,
+            reorder: PeerWorkspaceReorder(
+                siblingIDs: siblings.map(\.id),
+                dropTarget: $workspaceDropTarget,
+                autoScroll: dragAutoScrollController
+            )
+        )
+    }
+
     @ViewBuilder
     private var hostWorkspacesContent: some View {
         if host.workspaces.isEmpty {
@@ -3456,11 +3494,7 @@ struct RemoteHostGroupView: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         } else {
-            let windowGroups = groupWorkspacesByWindow(
-                host.workspaces,
-                windowID: { $0.windowID },
-                windowTitle: { $0.windowTitle }
-            )
+            let windowGroups = PeerWorkspaceOrder.groups(host.workspaces, saved: workspaceOrder)
             VStack(spacing: 4) {
                 if windowGroups.count > 1 {
                     ForEach(windowGroups, id: \.windowID) { group in
@@ -3474,24 +3508,13 @@ struct RemoteHostGroupView: View, Equatable {
                             .padding(.bottom, 1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         ForEach(group.items) { workspace in
-                            RemoteWorkspaceRowView(
-                                workspace: workspace,
-                                host: host,
-                                store: store,
-                                usesSeparatedPresentation: usesSeparatedPresentation,
-                                paneExpansionCommand: paneExpansionCommand
-                            )
+                            workspaceRow(workspace, siblings: group.items)
                         }
                     }
                 } else {
-                    ForEach(host.workspaces) { workspace in
-                        RemoteWorkspaceRowView(
-                            workspace: workspace,
-                            host: host,
-                            store: store,
-                            usesSeparatedPresentation: usesSeparatedPresentation,
-                            paneExpansionCommand: paneExpansionCommand
-                        )
+                    let workspaces = windowGroups.first?.items ?? []
+                    ForEach(workspaces) { workspace in
+                        workspaceRow(workspace, siblings: workspaces)
                     }
                 }
             }
@@ -3738,6 +3761,8 @@ struct RemoteWorkspaceRowView: View {
     let store: RemoteHostStore
     let usesSeparatedPresentation: Bool
     let paneExpansionCommand: PeerPaneExpansionCommand
+    /// nil where the row's place is not the user's to choose (Projects).
+    var reorder: PeerWorkspaceReorder?
     @State private var isHovering = false
     @State private var isRenaming = false
     @State private var renameTitle = ""
@@ -3769,12 +3794,20 @@ struct RemoteWorkspaceRowView: View {
     private var isMirrorOpen: Bool { mirroredWorkspace != nil }
 
     private var isBeingDragged: Bool {
+        if let drag = activeDrag.peerWorkspace {
+            return drag.hostID == host.id && drag.workspaceID == workspace.id
+        }
         guard let id = mirroredWorkspace?.id else { return false }
         return activeDrag.tabId == id
     }
 
     private var isMirrorSelected: Bool {
         mirroredWorkspace?.id == tabManager.selectedTabId
+    }
+
+    private func moveBy(_ step: Int) {
+        guard let target = reorder?.neighbor(of: workspace.id, step: step) else { return }
+        store.moveWorkspace(workspace.id, to: target.edge, of: target.workspaceID, hostID: host.id)
     }
 
     /// The window that actually holds this mirror, which is not necessarily
@@ -4308,9 +4341,9 @@ struct RemoteWorkspaceRowView: View {
         // Dragging this row moves the open mirror to another window. What
         // travels is the local Workspace backing it, so the drop side needs no
         // peer-specific handling — the same payload the Local Workspaces rows
-        // use. A row with nothing open is not draggable: there is no view to
-        // move, and opening one belongs to the menu above, where the person
-        // can say which window.
+        // use. A row with nothing open has no view to move, so it can only
+        // change its place among the host's rows; opening one belongs to the
+        // menu above, where the person can say which window.
         // Let go outside every window, the mirror moves into a new window of its
         // own, and over another window's terminal area into that window, as a
         // local workspace row does: its host-owned layout is untouched.
@@ -4319,6 +4352,18 @@ struct RemoteWorkspaceRowView: View {
             DragSessionSourceView(
                 pasteboardType: NSPasteboard.PasteboardType(SidebarTabDragPayload.typeIdentifier),
                 onBegin: {
+                    if let reorder, reorder.siblingIDs.count > 1 {
+#if DEBUG
+                        dlog("sidebar.drag.peer workspace=\(workspace.title) host=\(host.displayName)")
+#endif
+                        return SidebarTabDragPayload.payload(
+                            for: .init(
+                                hostID: host.id, workspaceID: workspace.id,
+                                sourceWindow: ObjectIdentifier(tabManager)
+                            ),
+                            mirrorId: mirroredWorkspace?.id
+                        )
+                    }
                     guard let mirror = mirroredWorkspace else {
 #if DEBUG
                         dlog("sidebar.drag.peer.skip reason=noMirror host=\(host.displayName)")
@@ -4330,7 +4375,12 @@ struct RemoteWorkspaceRowView: View {
 #endif
                     return SidebarTabDragPayload.payload(for: mirror.id)
                 },
-                dragImage: { mirroredWorkspace?.dragPreviewImage() },
+                dragImage: {
+                    mirroredWorkspace?.dragPreviewImage() ?? PaneDragPreviewCard(
+                        icon: "terminal", title: workspace.title, trailing: host.displayName,
+                        lines: [], details: [], appearance: dragPreviewAppearance
+                    ).image()
+                },
                 outsideDragImage: {
                     guard let mirror = mirroredWorkspace else { return nil }
                     let workspaceCount = AppDelegate.shared?.tabManagerFor(tabId: mirror.id)?.tabs.count ?? 1
@@ -4352,6 +4402,9 @@ struct RemoteWorkspaceRowView: View {
                 }
             )
         )
+        .modifier(PeerWorkspaceReorderModifier(
+            workspaceID: workspace.id, hostID: host.id, tabManager: tabManager, store: store, reorder: reorder
+        ))
         .contextMenu {
             // Live mirror (Phase 2B): host-authoritative layout sync —
             // splits/closes follow the host and local actions forward.
@@ -4379,6 +4432,12 @@ struct RemoteWorkspaceRowView: View {
             Button("Clean Up Panes…") {
                 showShellCleanup = true
                 Task { await loadShellCleanup() }
+            }
+            if reorder != nil {
+                Button("Move Up") { moveBy(-1) }
+                    .disabled(reorder?.neighbor(of: workspace.id, step: -1) == nil)
+                Button("Move Down") { moveBy(1) }
+                    .disabled(reorder?.neighbor(of: workspace.id, step: 1) == nil)
             }
             // Rename opens Finder-style inline edit (no modal). Always
             // shown, disabled when the host hasn't negotiated
