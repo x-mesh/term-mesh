@@ -678,9 +678,10 @@ final class TeamOrchestrator: ObservableObject {
         /// default/relay workspace. Generic ad-hoc teams preserve the existing
         /// placement behavior.
         var usesDedicatedRemoteWorkspaces: Bool = false
-        /// Host key → peer workspace id created for this project. This is
-        /// runtime ownership state: a project deletion removes these
-        /// workspaces after its attached surfaces have been closed.
+        /// Host key → peer workspace id created for this project. A project
+        /// deletion removes these workspaces after its attached surfaces have
+        /// been closed. Empty after a restart: `knownRemoteWorkspaceIDs` also
+        /// reads the copy `RemoteProjectWorkspaceStore` keeps.
         var remoteWorkspaceIDs: [String: Data] = [:]
         /// False when this app merely adopted a daemon manifest created by a
         /// different installation. Viewers may attach and interact, but only
@@ -962,10 +963,34 @@ final class TeamOrchestrator: ObservableObject {
 
     func recordRemoteWorkspaceID(teamName: String, hostKey: String, workspaceID: Data) {
         teams[teamName]?.remoteWorkspaceIDs[hostKey] = workspaceID
+        if let teamUUID = teams[teamName]?.teamUuid, !teamUUID.isEmpty {
+            RemoteProjectWorkspaceStore.shared.remember(
+                teamUUID: teamUUID, hostKey: hostKey, workspaceID: workspaceID
+            )
+        }
     }
 
     func forgetRemoteWorkspaceID(teamName: String, hostKey: String) {
         teams[teamName]?.remoteWorkspaceIDs.removeValue(forKey: hostKey)
+        if let teamUUID = teams[teamName]?.teamUuid, !teamUUID.isEmpty {
+            RemoteProjectWorkspaceStore.shared.forget(teamUUID: teamUUID, hostKey: hostKey)
+        }
+    }
+
+    /// Peer workspaces this team created, including ones recorded by an
+    /// earlier run of the app.
+    ///
+    /// Placement and deletion must read through this rather than
+    /// `Team.remoteWorkspaceIDs` directly: after a restart the in-memory map
+    /// is empty while the workspace is still on the peer.
+    func knownRemoteWorkspaceIDs(teamName: String) -> [String: Data] {
+        guard let team = teams[teamName] else { return [:] }
+        var known: [String: Data] = [:]
+        if let teamUUID = team.teamUuid, !teamUUID.isEmpty {
+            known = RemoteProjectWorkspaceStore.shared.workspaceIDs(teamUUID: teamUUID)
+        }
+        known.merge(team.remoteWorkspaceIDs) { _, live in live }
+        return known
     }
 
     /// Install the remote pane that replaced the pending leader anchor. Kept

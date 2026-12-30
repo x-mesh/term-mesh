@@ -177,6 +177,72 @@ final class RemoteProjectLocationStore {
     }
 }
 
+/// The peer workspace each Project created on a host.
+///
+/// A Project's manifest names its surfaces and no workspace, and the id was
+/// held only in memory. An owner that restarted therefore knew of none: a
+/// leader repair created a second workspace with the same title and left the
+/// first on the host, and a delete had no workspace to remove.
+///
+/// Keyed by team UUID, which a recreated Project of the same name does not
+/// share, so a record never hands one Project the workspace of another.
+@MainActor
+final class RemoteProjectWorkspaceStore {
+    struct Record: Codable, Equatable {
+        let teamUUID: String
+        let hostKey: String
+        let workspaceIDBase64: String
+    }
+
+    static let shared = RemoteProjectWorkspaceStore()
+    private static let storageKey = "termmesh.remoteProjectWorkspaces"
+    private let defaults: UserDefaults
+    private var records: [Record]
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        records = defaults.data(forKey: Self.storageKey)
+            .flatMap { try? JSONDecoder().decode([Record].self, from: $0) } ?? []
+    }
+
+    func remember(teamUUID: String, hostKey: String, workspaceID: Data) {
+        let teamUUID = Self.normalized(teamUUID)
+        let record = Record(
+            teamUUID: teamUUID, hostKey: hostKey,
+            workspaceIDBase64: workspaceID.base64EncodedString()
+        )
+        guard !records.contains(record) else { return }
+        records.removeAll { $0.teamUUID == teamUUID && $0.hostKey == hostKey }
+        records.append(record)
+        persist()
+    }
+
+    func workspaceIDs(teamUUID: String) -> [String: Data] {
+        let teamUUID = Self.normalized(teamUUID)
+        var result: [String: Data] = [:]
+        for record in records where record.teamUUID == teamUUID {
+            result[record.hostKey] = Data(base64Encoded: record.workspaceIDBase64)
+        }
+        return result
+    }
+
+    func forget(teamUUID: String, hostKey: String) {
+        let teamUUID = Self.normalized(teamUUID)
+        let before = records.count
+        records.removeAll { $0.teamUUID == teamUUID && $0.hostKey == hostKey }
+        if records.count != before { persist() }
+    }
+
+    private static func normalized(_ teamUUID: String) -> String {
+        teamUUID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    private func persist() {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        defaults.set(data, forKey: Self.storageKey)
+    }
+}
+
 /// Host-side shells created for remote leaders and terminal agents.
 ///
 /// A peer surface survives a local viewer disappearing. Remembering the

@@ -190,6 +190,39 @@ final class RemoteLaunchCompensationRegression169Tests: XCTestCase {
         XCTAssertTrue(RemoteProjectLocationStore(defaults: defaults).primaries(teamName: "demo").isEmpty)
     }
 
+    /// An owner that restarted knew of no workspace: a leader repair created
+    /// a second one with the same title, and a delete had none to remove.
+    @MainActor
+    func testProjectWorkspaceSurvivesARelaunchUntilItIsForgotten() throws {
+        let suite = "tm-workspaces-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = Data(repeating: 0x11, count: 16)
+        let moved = Data(repeating: 0x22, count: 16)
+        let teamUUID = "8F0C5C1E-6B5E-4C55-9D8B-5C3B8D1E7A10"
+        let store = RemoteProjectWorkspaceStore(defaults: defaults)
+        store.remember(teamUUID: teamUUID, hostKey: "ssh:linux", workspaceID: first)
+        store.remember(teamUUID: teamUUID, hostKey: "ssh:mac", workspaceID: first)
+        store.remember(teamUUID: teamUUID, hostKey: "ssh:linux", workspaceID: moved)
+
+        let relaunched = RemoteProjectWorkspaceStore(defaults: defaults)
+        XCTAssertEqual(
+            relaunched.workspaceIDs(teamUUID: teamUUID.lowercased()),
+            ["ssh:linux": moved, "ssh:mac": first],
+            "one workspace a host, whatever case the UUID arrives in"
+        )
+        // A recreated Project of the same name has another UUID.
+        XCTAssertTrue(
+            relaunched.workspaceIDs(teamUUID: "0A1B2C3D-0000-4000-8000-000000000000").isEmpty
+        )
+
+        relaunched.forget(teamUUID: teamUUID, hostKey: "ssh:linux")
+        XCTAssertEqual(
+            RemoteProjectWorkspaceStore(defaults: defaults).workspaceIDs(teamUUID: teamUUID),
+            ["ssh:mac": first]
+        )
+    }
+
     @MainActor
     func testProjectDeletionAndReapingLeaveTheRecordedPrimaryAlone() {
         let team = "primary-\(UUID().uuidString)"
