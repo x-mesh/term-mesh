@@ -172,6 +172,42 @@ extension TerminalController {
         return result
     }
 
+    /// A host's rows under Peer Hosts in display order, with the center of each
+    /// in global display coordinates, as mouse events take them. `left` first
+    /// moves the window there, so that a test can drag between two windows.
+    func v2DebugSidebarPeerRows(params: [String: Any]) -> V2CallResult {
+        guard let windowID = v2UUID(params, "window_id"), let hostID = v2String(params, "host") else {
+            return .err(code: "invalid_params", message: "Missing window_id or host", data: nil)
+        }
+        let left = (params["left"] as? NSNumber)?.doubleValue
+        var result: V2CallResult = .err(code: "not_found", message: "Window or host not found", data: nil)
+        _ = v2MainExec(timeout: 5) {
+            let store = RemoteHostStore.shared
+            guard let app = AppDelegate.shared,
+                  let manager = app.tabManagerFor(windowId: windowID),
+                  let window = app.mainWindow(for: windowID),
+                  let host = store.sortedHosts.first(where: { $0.id == hostID }) else { return }
+            if let left { window.setFrameOrigin(NSPoint(x: left, y: window.frame.minY)) }
+            let top = (NSScreen.screens.first?.frame.maxY ?? 0) - window.frame.maxY
+            let rows = PeerWorkspaceOrder.groups(host.workspaces, saved: store.workspaceOrders[hostID] ?? [])
+                .flatMap(\.items)
+                .map { workspace -> [String: Any] in
+                    var row: [String: Any] = ["title": workspace.title]
+                    let key = PeerWorkspaceRowFrames.Key(
+                        window: ObjectIdentifier(manager), hostID: hostID, id: workspace.id
+                    )
+                    if let frame = PeerWorkspaceRowFrames.frames[key] {
+                        row["x"] = window.frame.minX + frame.midX
+                        row["y"] = top + frame.midY
+                        row["height"] = frame.height
+                    }
+                    return row
+                }
+            result = .ok(["rows": rows])
+        }
+        return result
+    }
+
     func v2DebugSidebarProjects(params: [String: Any]) -> V2CallResult {
         guard let windowID = v2UUID(params, "window_id") else {
             return .err(code: "invalid_params", message: "Missing window_id", data: nil)

@@ -688,27 +688,39 @@ final class SidebarDragAutoScrollController: ObservableObject {
 /// Local Workspaces list (peer mirrors) never set it.
 @MainActor
 final class SidebarActiveDrag: ObservableObject {
+    struct PeerWorkspaceDrag: Equatable {
+        let hostID: String
+        let workspaceID: Data
+        /// The `TabManager` of the window whose sidebar the drag began in.
+        let sourceWindow: ObjectIdentifier
+    }
+
     static let shared = SidebarActiveDrag()
 
     /// Published so a row can dim itself while it is the one in flight. Rows
     /// outside this window observe it too, which is the point: the row and the
     /// drag no longer have to live in the same window.
     @Published private(set) var tabId: UUID?
+    /// Set while a row under Peer Hosts is dragged. Its `tabId` is nil when the
+    /// workspace has no open mirror: that row can only change its place.
+    @Published private(set) var peerWorkspace: PeerWorkspaceDrag?
     private let failsafe = SidebarDragFailsafeMonitor()
 
-    func begin(tabId: UUID) {
+    func begin(tabId: UUID?, peerWorkspace: PeerWorkspaceDrag? = nil) {
         self.tabId = tabId
+        self.peerWorkspace = peerWorkspace
         failsafe.start { [weak self] reason in
             self?.end(reason: reason)
         }
     }
 
     func end(reason: String) {
-        guard tabId != nil else { return }
+        guard tabId != nil || peerWorkspace != nil else { return }
 #if DEBUG
         dlog("sidebar.activeDrag.end tab=\(tabId.map { String($0.uuidString.prefix(5)) } ?? "nil") reason=\(reason)")
 #endif
         tabId = nil
+        peerWorkspace = nil
         failsafe.stop()
     }
 }
@@ -754,6 +766,13 @@ enum SidebarTabDragPayload {
     static func payload(for tabId: UUID) -> Data {
         SidebarActiveDrag.shared.begin(tabId: tabId)
         return Data("\(prefix)\(tabId.uuidString)".utf8)
+    }
+
+    /// The same for a row under Peer Hosts, with the mirror it has open, if any.
+    @MainActor
+    static func payload(for peerWorkspace: SidebarActiveDrag.PeerWorkspaceDrag, mirrorId: UUID?) -> Data {
+        SidebarActiveDrag.shared.begin(tabId: mirrorId, peerWorkspace: peerWorkspace)
+        return Data("\(prefix)\(mirrorId?.uuidString ?? "peer")".utf8)
     }
 }
 
@@ -967,11 +986,11 @@ struct SidebarTabDropDelegate: DropDelegate {
 /// the window a person is most likely to be dragging work into.
 ///
 /// It deliberately does not place the row. Position is only stored for the
-/// Local Workspaces list, which is `tabManager.tabs` itself; the Projects axis
-/// sorts by project label and the Remote Hosts section follows the order the
-/// host gave, both recomputed every render. Dropping "between" rows there has
-/// nowhere to be remembered, so this appends and lets the receiving window
-/// present it under its own rules.
+/// Local Workspaces list, which is `tabManager.tabs` itself, and per host for
+/// the Remote Hosts section, whose rows take their own reorder drags. The
+/// Projects axis sorts by project label. A workspace from another window has no
+/// place in either, so this appends and lets the receiving window present it
+/// under its own rules.
 struct SidebarWindowMoveDropDelegate: DropDelegate {
     let tabManager: TabManager
     @Binding var selectedTabIds: Set<UUID>

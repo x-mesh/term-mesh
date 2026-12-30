@@ -1105,6 +1105,19 @@ final class RemoteHostStore: ObservableObject {
         let generation: UInt64
     }
 
+    /// Sidebar order of each host's workspaces, by host id.
+    @Published private(set) var workspaceOrders = SidebarLayoutSettings.hostWorkspaceOrders()
+
+    func moveWorkspace(_ id: Data, to edge: SidebarDropEdge, of target: Data, hostID: String) {
+        guard let host = hosts[hostID] else { return }
+        let groups = PeerWorkspaceOrder.groups(host.workspaces, saved: workspaceOrders[hostID] ?? [])
+            .map { $0.items.map(\.id) }
+        let moved = groups.map { PeerWorkspaceOrder.moving(id, to: edge, of: target, in: $0) }
+        guard moved.contains(where: { $0 != nil }) else { return }
+        workspaceOrders[hostID] = zip(moved, groups).flatMap { $0 ?? $1 }
+        SidebarLayoutSettings.setHostWorkspaceOrders(workspaceOrders)
+    }
+
     private func replaceWorkspaceRoster(_ workspaces: [WorkspaceSummary], for key: String) {
         guard hosts[key] != nil else { return }
         hosts[key]?.workspaces = workspaces
