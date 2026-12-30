@@ -2912,8 +2912,22 @@ fn iso8601_from_unix_secs(secs: u64) -> String {
     format!("{year:04}-{month2:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
+/// Whether `method` answers from the agent session database, the GC included:
+/// its safety blockers come from there.
+fn needs_session_db(method: &str) -> bool {
+    ["agent.", "task.", "message.", "gc."]
+        .iter()
+        .any(|prefix| method.starts_with(prefix))
+}
+
 async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Response {
     let result = match req.method.as_str() {
+        // An empty answer would read as "no tasks", and to the GC as "no
+        // worktree is in use".
+        method if ctx.agent_manager.unavailable().is_some() && needs_session_db(method) => {
+            Err(ctx.agent_manager.unavailable().unwrap_or_default().to_string())
+        }
+
         // --- General ---
         "ping" => Ok(serde_json::json!({"status": "pong"})),
         "mesh.host_proof.public_key" | "mesh.host_proof.fingerprint" | "mesh.host_proof.sign"
@@ -3321,9 +3335,15 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                         "status": "running",
                         "watched_paths": watched_count,
                     },
-                    "agents": {
-                        "status": "running",
-                        "active_sessions": active_agents,
+                    "agents": match ctx.agent_manager.unavailable() {
+                        None => serde_json::json!({
+                            "status": "running",
+                            "active_sessions": active_agents,
+                        }),
+                        Some(reason) => serde_json::json!({
+                            "status": "unavailable",
+                            "error": reason,
+                        }),
                     },
                 },
             }))

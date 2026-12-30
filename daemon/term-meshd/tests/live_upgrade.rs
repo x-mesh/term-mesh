@@ -789,6 +789,52 @@ fn a_new_image_without_a_peer_server_leaves_no_agent_behind() {
     assert_no_agent_is_orphaned(&host, &binary, "no peer server is configured");
 }
 
+/// The new image cannot open the agent session database, which no shell
+/// needs. It carries the shells on and refuses what the database backs.
+#[test]
+fn a_new_image_without_its_session_database_keeps_the_shell() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    let before = host.wait_for_output(30_000);
+    let binary = wrapped_binary(
+        &host,
+        "databaseless-term-meshd",
+        &format!(
+            "db=$(find \"$HOME\" -name agent_sessions.db -type f)\n\
+             [ -n \"$db\" ] || exit 1\n\
+             rm -f \"$db\" \"$db-wal\" \"$db-shm\" && mkdir \"$db\" || exit 1\n\
+             exec '{OWN_BINARY}' \"$@\""
+        ),
+    );
+
+    assert_eq!(host.replace_with(&binary), None, "{}", host.journal());
+    host.wait("the new image", || host.call("ping", json!({})).is_some());
+
+    let status = host.status();
+    assert_eq!(status["adopted_surfaces"], 1, "{status}");
+    let agents = &status["subsystems"]["agents"];
+    assert_eq!(agents["status"], "unavailable", "{status}");
+    assert!(agents["error"].is_string(), "{status}");
+    for method in [
+        "agent.list",
+        "task.list",
+        "message.list",
+        "gc.plan",
+        "gc.sweep",
+    ] {
+        let reply = host.call(method, json!({})).expect("answer");
+        let message = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("agent session database is unavailable"),
+            "{method}: {reply}"
+        );
+    }
+
+    let after = host.finished();
+    assert_eq!(after["pid"], before["pid"]);
+    assert_same_as_undisturbed(&after, &undisturbed.finished());
+}
+
 /// A daemon from before agent handoff writes version 1. This binary still
 /// says yes to it, naming version 1, which is the only answer the older
 /// daemon accepts.
