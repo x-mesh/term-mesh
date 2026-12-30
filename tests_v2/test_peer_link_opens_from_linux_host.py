@@ -30,6 +30,9 @@ import test_remote_pane_end_vs_detach_linux as relay
 from termmesh import termmesh
 from test_peer_link_opens_on_viewer import SERVER, check, python_on, wait
 
+# Debian names only 127.0.0.1 `localhost`; a server on ::1 is not reachable there.
+IPV4_SERVER = SERVER.replace("AF_INET6", "AF_INET").replace("::1", "127.0.0.1")
+
 
 def run(c, pane: str, port: int, marker: str) -> None:
     def links(**params) -> dict:
@@ -93,7 +96,7 @@ def main() -> int:
         opening = True
 
     try:
-        server = python_on(target, SERVER.replace("MARKER", repr(marker), 1))
+        server = python_on(target, IPV4_SERVER.replace("MARKER", repr(marker), 1))
         port = int(server.stdout.readline())
         with termmesh() as c:
             pane, _, _ = relay._open_fresh(c, target, f"LNK{token}", mark_open_pending)
