@@ -5,11 +5,15 @@ use super::{judge, pane_memory, ProcessId, ProcessMemory, SystemMemory, Verdict,
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 /// How long a process gets to exit on SIGTERM before SIGKILL.
 const TERMINATE_GRACE: Duration = Duration::from_secs(5);
+/// How long ended processes keep the guard from acting again: their memory is
+/// about to come back, and the next pane must not pay for the wait. One that
+/// outlives even SIGKILL is stuck in the kernel and holds up nothing more.
+const TERMINATE_WAIT: Duration = Duration::from_secs(10);
 /// Checks without pressure before warnings end (one minute). Pressure flaps
 /// around a level, and each end would show the same warning again.
 const CALM_TICKS: u32 = 30;
@@ -51,6 +55,8 @@ struct State {
     paused: Vec<Paused>,
     /// Resumed by the user: left alone until the pressure ends.
     resumed: Vec<ProcessId>,
+    /// Asked to exit by the guard, and when: not asked or reported again.
+    terminating: Vec<(ProcessId, Instant)>,
     alerts: Vec<PaneAlert>,
 }
 
@@ -126,6 +132,7 @@ impl Guard {
                 sequence: 0,
                 paused: Vec::new(),
                 resumed: Vec::new(),
+                terminating: Vec::new(),
                 alerts: Vec::new(),
             }),
         }
@@ -254,6 +261,7 @@ impl Guard {
             process.exempt |= state
                 .resumed
                 .iter()
+                .chain(state.terminating.iter().map(|(id, _)| id))
                 .any(|r| r.pid == process.pid && r.started_at == process.started_at);
         }
     }
@@ -280,6 +288,17 @@ impl Guard {
                 processes,
             } => (surface_id, footprint_bytes, processes),
         };
+        state
+            .terminating
+            .retain(|(id, _)| current(host, *id).is_some());
+        if !processes.is_empty()
+            && state
+                .terminating
+                .iter()
+                .any(|(_, since)| since.elapsed() < TERMINATE_WAIT)
+        {
+            return Vec::new();
+        }
         let app_runs = state.app.is_some_and(|app| current(host, app).is_some());
         let action = match state.action {
             Action::Pause if !app_runs => Action::Warn,
@@ -331,6 +350,10 @@ impl Guard {
         );
         state.alerts.push(alert);
         if reported == Action::Terminate {
+            let now = Instant::now();
+            state
+                .terminating
+                .extend(signalled.iter().map(|id| (*id, now)));
             return signalled;
         }
         state
@@ -774,6 +797,85 @@ mod tests {
         guard.apply(&host, pause("a", &[1]));
         assert_eq!(host.sent(), vec![]);
         assert_eq!(guard.status().alerts[0].action, Action::Warn);
+    }
+
+    fn terminating_guard(host: &FakeHost) -> Guard {
+        let guard = guard_with_app();
+        guard.configure_on(host, Action::Terminate, Some(APP));
+        guard
+    }
+
+    #[test]
+    fn a_process_asked_to_exit_is_asked_and_reported_once() {
+        let host = FakeHost::with(&[1, 2]);
+        let guard = terminating_guard(&host);
+        let asked = guard.apply(&host, pause("a", &[1, 2]));
+        assert_eq!(asked.iter().map(|id| id.pid).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(host.sent(), vec![(1, libc::SIGTERM), (2, libc::SIGTERM)]);
+        assert_eq!(guard.paused_count(), 0);
+
+        // The next checks come before the processes are gone.
+        for _ in 0..2 {
+            assert_eq!(guard.apply(&host, pause("a", &[1, 2])), vec![]);
+        }
+        assert_eq!(host.sent(), vec![]);
+        let alerts = guard.status().alerts;
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(
+            (alerts[0].action, alerts[0].sequence),
+            (Action::Terminate, 1)
+        );
+    }
+
+    #[test]
+    fn another_pane_is_not_ended_while_the_first_is_still_exiting() {
+        let host = FakeHost::with(&[1, 2]);
+        let guard = terminating_guard(&host);
+        guard.apply(&host, pause("a", &[1]));
+        host.sent();
+        guard.apply(&host, pause("b", &[2]));
+        assert_eq!(host.sent(), vec![]);
+
+        host.processes.borrow_mut().remove(&1);
+        guard.apply(&host, pause("b", &[2]));
+        assert_eq!(host.sent(), vec![(2, libc::SIGTERM)]);
+        assert_eq!(guard.status().alerts.len(), 2);
+    }
+
+    #[test]
+    fn a_process_that_cannot_exit_gives_way_to_the_next_pane() {
+        let host = FakeHost::with(&[1, 2]);
+        let guard = terminating_guard(&host);
+        guard.apply(&host, pause("a", &[1]));
+        host.sent();
+        let long_ago = Instant::now().checked_sub(TERMINATE_WAIT).unwrap();
+        guard.state.lock().unwrap().terminating[0].1 = long_ago;
+
+        let mut stuck = [ProcessMemory {
+            pid: 1,
+            ppid: 0,
+            session: 1,
+            started_at: 1.0,
+            footprint_bytes: 0,
+            exempt: false,
+        }];
+        guard.mark_exempt(&mut stuck);
+        assert!(stuck[0].exempt);
+        guard.apply(&host, pause("b", &[2]));
+        assert_eq!(host.sent(), vec![(2, libc::SIGTERM)]);
+    }
+
+    #[test]
+    fn a_later_job_in_an_ended_pane_is_ended_and_reported_again() {
+        let host = FakeHost::with(&[1, 2]);
+        let guard = terminating_guard(&host);
+        guard.apply(&host, pause("a", &[1]));
+        host.processes.borrow_mut().remove(&1);
+        host.sent();
+        guard.apply(&host, pause("a", &[2]));
+        assert_eq!(host.sent(), vec![(2, libc::SIGTERM)]);
+        let alerts = guard.status().alerts;
+        assert_eq!((alerts.len(), alerts[0].sequence), (1, 2));
     }
 
     #[test]

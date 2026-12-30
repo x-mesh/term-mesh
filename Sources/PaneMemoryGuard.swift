@@ -212,6 +212,20 @@ final class PaneMemoryGuard {
         default: return nil
         }
     }
+
+    /// Carry a pressed button to the daemon. False when the response is not
+    /// for the guard, such as a click on the notification itself.
+    nonisolated static func answer(
+        actionIdentifier: String, request: UNNotificationRequest, daemon: DaemonService
+    ) -> Bool {
+        guard let call = call(actionIdentifier: actionIdentifier, userInfo: request.content.userInfo) else {
+            return false
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = daemon.rpcCallRaw(method: call.method, params: ["surface_id": call.surfaceID])
+        }
+        return true
+    }
 }
 
 extension AppDelegate {

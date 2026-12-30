@@ -18,6 +18,8 @@ Asserted:
 - on two machines the port number stays; on one Mac another port is offered;
 - a link that arrives during the connection opens too;
 - a later link uses the same ssh process;
+- an approved port opens without a question right after a click or key press,
+  and asks again without one; a web link does the same;
 - a link to a port nobody serves opens nothing and leaves no ssh behind;
 - closing the pane ends the ssh process.
 
@@ -209,7 +211,7 @@ def main() -> int:
             def links(**params) -> dict:
                 return dict(c._call("debug.link_open", params) or {})
 
-            links(record=True, accept=False)
+            links(record=True, accept=False, gesture=False)
             c.peer_open_remote_pane(ssh_target=host or "localhost", remote_sock_path=peer_socket)
             result = wait("remote pane", lambda: c.peer_pane_status().get("last_open_result"), 60)
             check(bool(result.get("ok")), f"the remote pane opens ({result})")
@@ -259,6 +261,21 @@ def main() -> int:
             wait("the failure message", lambda: len(links()["questions"]) >= before + 2, 40)
             check(len(links()["opened"]) == 4 and len(links()["forwards"]) == 1, "a port nobody serves opens nothing")
 
+            links(accept=False)
+            for link in (f"http://localhost:{port}/unasked", "https://example.com/unasked"):
+                links(gesture=False)
+                state = links()
+                shell(f'"$BROWSER" "{link}"')
+                wait("a question without a gesture", lambda: len(links()["questions"]) == len(state["questions"]) + 1)
+                time.sleep(1)
+                check(links()["opened"] == state["opened"], f"{link} waits for an answer without a click")
+                links(gesture=True)
+                state = links()
+                shell(f'"$BROWSER" "{link}"')
+                wait("the link after a gesture", lambda: len(links()["opened"]) == len(state["opened"]) + 1)
+                check(links()["questions"] == state["questions"], f"{link} opens unasked after a click")
+            links(accept=True, gesture=None)
+
             folder = os.environ.get(CLAUDE_ENV, "").strip()
             if folder:
                 click_in_claude(c, pane, folder, f"http://localhost:{port}/clicked", links)
@@ -266,7 +283,7 @@ def main() -> int:
             c.close_surface(pane)
             wait("the ssh process ends with the pane", lambda: not alive(forward["pid"]))
             check(links()["forwards"] == [], "no forward is left")
-            links(record=False, accept=False)
+            links(record=False, accept=False, gesture=None)
         print("PASS: links in a remote pane open on the viewer")
         return 0
     finally:

@@ -60,6 +60,34 @@ final class PaneMemoryGuardTests: XCTestCase {
             actionIdentifier: PaneMemoryGuard.resumeActionIdentifier, userInfo: [:]))
     }
 
+    func testAPressedButtonReachesTheDaemonWithThePaneOfItsNotification() {
+        let request = PaneMemoryGuard.request(for: alert(1), pane: nil)
+        for button in PaneMemoryGuard.notificationCategory.actions {
+            let daemon = ScriptedDaemon()
+            let called = expectation(description: button.identifier)
+            daemon.handlers = ["memory_guard.resume", "memory_guard.terminate"].reduce(into: [:]) {
+                $0[$1] = { _ in called.fulfill(); return "{}" }
+            }
+            XCTAssertTrue(PaneMemoryGuard.answer(
+                actionIdentifier: button.identifier, request: request, daemon: daemon))
+            wait(for: [called], timeout: 5)
+            XCTAssertEqual(daemon.calls.map(\.method), [
+                button.identifier == PaneMemoryGuard.resumeActionIdentifier
+                    ? "memory_guard.resume" : "memory_guard.terminate",
+            ])
+            XCTAssertEqual(daemon.calls.first?.params["surface_id"] as? String, "ab12")
+        }
+        XCTAssertEqual(PaneMemoryGuard.notificationCategory.actions.count, 2)
+    }
+
+    func testAClickOnTheNotificationIsLeftToOpenThePane() {
+        let daemon = ScriptedDaemon()
+        XCTAssertFalse(PaneMemoryGuard.answer(
+            actionIdentifier: UNNotificationDefaultActionIdentifier,
+            request: PaneMemoryGuard.request(for: alert(1), pane: nil), daemon: daemon))
+        XCTAssertTrue(daemon.calls.isEmpty)
+    }
+
     func testTheDaemonIsConfiguredWhenItsActionOrItsAppDiffers() {
         let daemon = ScriptedDaemon()
         daemon.replies["memory_guard.status"] = """
