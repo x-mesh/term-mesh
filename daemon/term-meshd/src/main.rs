@@ -1326,6 +1326,21 @@ fn peer_codex_session_provider(
     })
 }
 
+/// Write what the mobile page typed and record that the surface was used.
+/// Nothing else tells a pane typed into from a phone from one nobody touched,
+/// and a workspace holding only untouched panes is reclaimed once its Project
+/// is gone.
+fn send_mobile_input(
+    surface: &peer::surface::PtySurface,
+    bytes: &[u8],
+) -> Result<serde_json::Value, String> {
+    surface
+        .write_all(bytes)
+        .map_err(|e| format!("write failed: {e}"))?;
+    surface.note_sent_input();
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 fn mobile_surface_access() -> http_mobile::SurfaceAccess {
     std::sync::Arc::new(|method: &str, params: &serde_json::Value| {
         let host = peer::layout::PeerHost::active_host()?;
@@ -1383,10 +1398,7 @@ fn mobile_surface_access() -> http_mobile::SurfaceAccess {
                 let Some(surface) = find(&host, &id) else {
                     return Some(Err(format!("no surface {id} on this host")));
                 };
-                match surface.write_all(want("text").as_bytes()) {
-                    Ok(()) => Some(Ok(serde_json::json!({ "ok": true }))),
-                    Err(e) => Some(Err(format!("write failed: {e}"))),
-                }
+                Some(send_mobile_input(&surface, want("text").as_bytes()))
             }
             "surface.send_key" => {
                 let id = want("surface_id");
@@ -1399,10 +1411,7 @@ fn mobile_surface_access() -> http_mobile::SurfaceAccess {
                 let Some(bytes) = named_key_bytes(&want("key"), application_cursor) else {
                     return Some(Err(format!("unsupported key {:?}", want("key"))));
                 };
-                match surface.write_all(bytes) {
-                    Ok(()) => Some(Ok(serde_json::json!({ "ok": true }))),
-                    Err(e) => Some(Err(format!("write failed: {e}"))),
-                }
+                Some(send_mobile_input(&surface, bytes))
             }
             _ => None,
         }
@@ -1640,6 +1649,36 @@ mod owner_tests {
         assert!(!*shutdown_rx.borrow());
         owner.evaluate(false);
         assert!(*shutdown_rx.borrow());
+    }
+
+    #[test]
+    fn input_from_the_mobile_page_marks_the_surface_used() {
+        let manager = crate::peer::surface::PtyManager::new();
+        let surface_id = crate::peer::surface::surface_id_from_name("mobile-input");
+        manager.register_and_spawn_managed(
+            surface_id.clone(),
+            crate::peer::surface::SpawnSpec {
+                title: "mobile-input".into(),
+                command: "/bin/cat".into(),
+                args: Vec::new(),
+                cols: 80,
+                rows: 24,
+                cwd: None,
+                kind: crate::peer::surface::SurfaceKind::Pty,
+                agent_cli: String::new(),
+            },
+            crate::peer::surface::SurfaceLifetime::Session,
+        );
+        let surface = manager
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == surface_id)
+            .expect("spawned surface");
+        assert_eq!(surface.last_input_unix_ms(), None);
+
+        assert!(send_mobile_input(&surface, b"ls\n").is_ok());
+        assert!(surface.last_input_unix_ms().is_some());
+        manager.remove(&surface_id);
     }
 
     #[test]

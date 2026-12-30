@@ -3804,9 +3804,8 @@ impl PeerHost {
     /// never typed leaves no time behind, and its pane reads as unused until
     /// it attaches again.
     ///
-    /// Text written from the control socket is not a viewer's input and
-    /// leaves no time either. The foreground check is what speaks for a job
-    /// such a write started; once that job ends the pane reads as unused.
+    /// Text and keys the mobile page sends count as input here: see
+    /// `PtySurface::note_sent_input`.
     fn is_unused_shell(&self, surface: &PtySurface) -> bool {
         self.pty.attacher_count(&surface.surface_id) == 0
             && self.pty.detached_at_ms(&surface.surface_id).is_none()
@@ -8656,8 +8655,9 @@ mod tests {
     }
 
     /// The other side of the rule above. A viewer on the pane, a viewer that
-    /// came and left, a typed line, or a job in the foreground each make the
-    /// shell someone's, and a prune has no authority over it.
+    /// came and left, a typed line, text sent from the mobile page, or a job
+    /// in the foreground each make the shell someone's, and a prune has no
+    /// authority over it.
     #[tokio::test]
     async fn a_seed_someone_used_keeps_its_workspace() {
         let _shell = plain_shell();
@@ -8669,16 +8669,19 @@ mod tests {
         let (left_ws, _) = publish_project_in_its_own_workspace(&host, "left");
         let (typed_ws, _) = publish_project_in_its_own_workspace(&host, "typed");
         let (busy_ws, _) = publish_project_in_its_own_workspace(&host, "busy");
+        let (sent_ws, _) = publish_project_in_its_own_workspace(&host, "sent");
 
         let host = cold_start(host, &workspaces_path);
         let watched = seed_at_its_prompt(&host, &watched_ws).await;
         let left = seed_at_its_prompt(&host, &left_ws).await;
         let typed = seed_at_its_prompt(&host, &typed_ws).await;
         let busy = seed_at_its_prompt(&host, &busy_ws).await;
+        let sent = seed_at_its_prompt(&host, &sent_ws).await;
         host.pty.note_attached(&watched.surface_id);
         host.pty.note_attached(&left.surface_id);
         host.pty.note_detached(&left.surface_id);
         typed.note_interactive_input();
+        sent.note_sent_input();
         busy.write_all(b"sleep 60\n").expect("start a job");
         for _ in 0..400 {
             if busy.foreground_workload_active() == Some(true) {
@@ -8688,12 +8691,12 @@ mod tests {
         }
         assert_eq!(busy.foreground_workload_active(), Some(true));
 
-        let ids: Vec<String> = ["watched", "left", "typed", "busy"]
+        let ids: Vec<String> = ["watched", "left", "typed", "busy", "sent"]
             .into_iter()
             .map(String::from)
             .collect();
         let report = host.prune_stale_project_presentations(&ids, true).unwrap();
-        assert_eq!(report.removed.len(), 4);
+        assert_eq!(report.removed.len(), 5);
         assert_eq!(report.workspaces_removed, Vec::new());
         assert_eq!(host.reclaim_orphaned_project_workspaces(), Vec::new());
         let titles = workspace_titles(&host);
@@ -8701,7 +8704,7 @@ mod tests {
             assert!(titles.contains(&format!("Project · {project_id}")));
         }
         let live = host.live_surface_ids();
-        for seed in [&watched, &left, &typed, &busy] {
+        for seed in [&watched, &left, &typed, &busy, &sent] {
             assert!(live.contains(&seed.surface_id));
         }
     }

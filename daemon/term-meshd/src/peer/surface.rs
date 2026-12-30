@@ -3803,8 +3803,18 @@ impl PtySurface {
         Some(self.last_output_unix_ms.load(Ordering::Relaxed)).filter(|ms| *ms != 0)
     }
 
-    /// Wall clock of the last input a viewer typed, `None` when there was
-    /// none since this image started or since the handoff it came in.
+    /// Input that reached the surface some other way than a peer viewer's
+    /// keys, as the mobile page's text and keys do. It makes the surface a
+    /// used one. Output pacing stays with `note_interactive_input`, which
+    /// speaks for a viewer that is attached and reading.
+    pub fn note_sent_input(&self) {
+        self.last_input_unix_ms
+            .store(unix_now_ms(), Ordering::Relaxed);
+    }
+
+    /// Wall clock of the last input a viewer typed or the mobile page sent,
+    /// `None` when there was none since this image started or since the
+    /// handoff it came in.
     pub fn last_input_unix_ms(&self) -> Option<u64> {
         Some(self.last_input_unix_ms.load(Ordering::Relaxed)).filter(|ms| *ms != 0)
     }
