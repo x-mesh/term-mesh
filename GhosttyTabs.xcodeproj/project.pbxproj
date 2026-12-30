@@ -8,6 +8,8 @@
 
 		/* Begin PBXBuildFile section */
 		UPRG00000000000000000001 /* UpdateProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000011 /* UpdateProgress.swift */; };
+		UPRG00000000000000000008 /* UpdateProgressModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000016 /* UpdateProgressModel.swift */; };
+		UPRG00000000000000000009 /* UpdateProgressModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000016 /* UpdateProgressModel.swift */; };
 		UPRG00000000000000000002 /* UpdateProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000011 /* UpdateProgress.swift */; };
 		UPRG00000000000000000003 /* UpdateProgressWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000012 /* UpdateProgressWindow.swift */; };
 		UPRG00000000000000000004 /* UpdateProgressApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = UPRG00000000000000000013 /* UpdateProgressApp.swift */; };
@@ -541,6 +543,7 @@
 
 		/* Begin PBXFileReference section */
 		UPRG00000000000000000011 /* UpdateProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/UpdateProgress.swift; sourceTree = "<group>"; };
+		UPRG00000000000000000016 /* UpdateProgressModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/UpdateProgressModel.swift; sourceTree = "<group>"; };
 		UPRG00000000000000000012 /* UpdateProgressWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrewUpdate/UpdateProgressWindow.swift; sourceTree = "<group>"; };
 		UPRG00000000000000000013 /* UpdateProgressApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateProgressApp.swift; sourceTree = "<group>"; };
 		UPRG00000000000000000014 /* update-progress */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "update-progress"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -1417,6 +1420,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001291 /* BrewSelfUpdater.swift */,
 				A5001295 /* BrewReleaseNotes.swift */,
 				UPRG00000000000000000011 /* UpdateProgress.swift */,
+				UPRG00000000000000000016 /* UpdateProgressModel.swift */,
 				UPRG00000000000000000012 /* UpdateProgressWindow.swift */,
 				PC00000002000000020000002 /* UpdateChannel.swift */,
 				A5001219 /* WindowToolbarController.swift */,
@@ -2085,6 +2089,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001290 /* BrewSelfUpdater.swift in Sources */,
 				A5001294 /* BrewReleaseNotes.swift in Sources */,
 				UPRG00000000000000000001 /* UpdateProgress.swift in Sources */,
+				UPRG00000000000000000008 /* UpdateProgressModel.swift in Sources */,
 				UPRG00000000000000000003 /* UpdateProgressWindow.swift in Sources */,
 				PC00000001000000010000001 /* UpdateChannel.swift in Sources */,
 				A5001208 /* UpdateTitlebarAccessory.swift in Sources */,
@@ -2298,6 +2303,7 @@ A1760000000000000000000B /* ReviewBoardMergeRunnerTests.swift in Sources */,
 			files = (
 				UPRG00000000000000000004 /* UpdateProgressApp.swift in Sources */,
 				UPRG00000000000000000002 /* UpdateProgress.swift in Sources */,
+				UPRG00000000000000000009 /* UpdateProgressModel.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

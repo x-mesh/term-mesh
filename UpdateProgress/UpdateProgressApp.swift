@@ -1,131 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// The window that stands in for term-mesh while brew replaces the app. It
-/// runs from a copy outside the bundle, since brew removes the bundle, and
-/// brew-upgrade-helper.sh is its parent.
-@MainActor
-final class UpdateProgressModel: ObservableObject {
-    @Published private(set) var phase = UpdateProgressPhase.installing
-    let config: UpdateProgressConfig
-    let icon: NSImage
-    private let directory: URL
-    private let helper = getppid()
-    private var lastReported = UpdateProgressPhase.installing
-    private var phaseStarted = Date()
-    /// A retry the helper has not picked up yet: the phase file still says failed.
-    private var retrying = false
-    var onFailure: () -> Void = {}
-
-    init(config: UpdateProgressConfig, directory: URL) {
-        self.config = config
-        self.directory = directory
-        icon = Self.loadedIcon(of: config.appPath)
-    }
-
-    /// Drawn now: an icon that loads later would find no bundle.
-    private static func loadedIcon(of path: String) -> NSImage {
-        let source = NSWorkspace.shared.icon(forFile: path)
-        let size = NSSize(width: 128, height: 128)
-        guard let bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 128, pixelsHigh: 128, bitsPerSample: 8, samplesPerPixel: 4,
-            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return source }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = context
-        source.draw(in: NSRect(origin: .zero, size: size))
-        NSGraphicsContext.restoreGraphicsState()
-        let image = NSImage(size: size)
-        image.addRepresentation(bitmap)
-        return image
-    }
-
-    var helperRuns: Bool { getppid() == helper }
-
-    var appIsComplete: Bool {
-        FileManager.default.fileExists(atPath: config.appPath + "/Contents/Info.plist")
-    }
-
-    /// The app this update closes, when it still runs as the window comes up.
-    private lazy var quittingAppPIDs = runningAppPIDs()
-
-    func poll() {
-        let text = try? String(contentsOf: directory.appendingPathComponent(UpdateProgressFiles.phase), encoding: .utf8)
-        var reported = text.flatMap { UpdateProgressPhase(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-            ?? .installing
-        if reported != .failed { retrying = false }
-        if retrying { reported = .installing }
-        if reported != lastReported {
-            lastReported = reported
-            phaseStarted = Date()
-        }
-        let appPIDs = runningAppPIDs()
-        switch UpdateProgressDecision.decide(
-            phase: reported,
-            phaseAge: Date().timeIntervalSince(phaseStarted),
-            helperRuns: helperRuns,
-            appRuns: !appPIDs.isEmpty,
-            appWasReopened: !appPIDs.isSubset(of: quittingAppPIDs),
-            appShowsWindow: reported == .reopening && showsWindow(appPIDs)
-        ) {
-        case .close:
-            NSApp.terminate(nil)
-        case .show(let next):
-            guard next != phase else { return }
-            phase = next
-            if next == .failed { onFailure() }
-        }
-    }
-
-    /// Any version of the app counts, so this works for a channel switch to
-    /// a build that does not know this window.
-    private func runningAppPIDs() -> Set<pid_t> {
-        let path = URL(fileURLWithPath: config.appPath).resolvingSymlinksInPath().path
-        return Set(NSWorkspace.shared.runningApplications
-            .filter { $0.bundleURL?.resolvingSymlinksInPath().path == path }
-            .map(\.processIdentifier))
-    }
-
-    private func showsWindow(_ pids: Set<pid_t>) -> Bool {
-        guard !pids.isEmpty,
-              let windows = CGWindowListCopyWindowInfo(
-                  [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
-              ) as? [[String: Any]] else { return false }
-        return windows.contains {
-            guard let pid = $0[kCGWindowOwnerPID as String] as? pid_t else { return false }
-            return pids.contains(pid) && $0[kCGWindowLayer as String] as? Int == 0
-        }
-    }
-
-    func retry() {
-        answer("retry")
-        retrying = true
-        poll()
-    }
-
-    func openInstalled() {
-        if helperRuns {
-            answer("open")
-            return
-        }
-        NSWorkspace.shared.openApplication(
-            at: URL(fileURLWithPath: config.appPath), configuration: .init()
-        ) { _, _ in
-            Task { @MainActor in NSApp.terminate(nil) }
-        }
-    }
-
-    func showLog() {
-        NSWorkspace.shared.open(URL(fileURLWithPath: config.logPath))
-    }
-
-    private func answer(_ text: String) {
-        try? text.write(
-            to: directory.appendingPathComponent(UpdateProgressFiles.answer), atomically: true, encoding: .utf8
-        )
-    }
-}
-
 struct UpdateProgressView: View {
     @ObservedObject var model: UpdateProgressModel
 
@@ -164,7 +39,7 @@ struct UpdateProgressView: View {
             if complete {
                 Button(model.config.openInstalled) { model.openInstalled() }
             } else {
-                Button(model.config.close) { NSApp.terminate(nil) }
+                Button(model.config.close) { model.close() }
             }
             if model.helperRuns {
                 Button(model.config.retry) { model.retry() }.keyboardShortcut(.defaultAction)
@@ -174,6 +49,9 @@ struct UpdateProgressView: View {
     }
 }
 
+/// The window that stands in for term-mesh while brew replaces the app. It
+/// runs from a copy outside the bundle, since brew removes the bundle, and
+/// brew-upgrade-helper.sh is its parent.
 @main
 enum UpdateProgressApp {
     @MainActor
@@ -187,7 +65,7 @@ enum UpdateProgressApp {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let model = UpdateProgressModel(config: config, directory: directory)
+        let model = UpdateProgressModel(config: config, directory: directory, system: .live)
         let hosting = NSHostingController(rootView: UpdateProgressView(model: model))
         hosting.sizingOptions = .preferredContentSize
         // The title bar is transparent and empty, so it takes no room.
