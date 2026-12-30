@@ -417,6 +417,8 @@ struct SettingsView: View {
     @State private var mobileSetupCopiedCommand: String?
     /// nil until the running daemon has been asked.
     @State private var mobileListenerReport: MobileListenerReport?
+    @State private var mobileSettingsRefused = false
+    @State private var mobileApplyWork: DispatchWorkItem?
     @State private var peerFederationPeerIDHex = "Loading..."
     @State private var peerFederationPeerIDStatusMessage: String?
     @State private var peerFederationPeerIDStatusIsError = false
@@ -2456,11 +2458,24 @@ struct SettingsView: View {
                     .labelsHidden()
                     .controlSize(.small)
                     .onChange(of: mobileEnabled) { _ in
-                        scheduleDaemonRestart(delay: 0)
+                        applyMobileSettings(delay: 0)
                     }
             }
 
-            if case .read(_, let mismatch)? = mobileListenerReport,
+            if mobileSettingsRefused {
+                SettingsCardDivider()
+
+                SettingsCardRow(
+                    "Mobile Settings Not Applied",
+                    subtitle: "The background service did not accept these settings and keeps the earlier ones. Another copy of term-mesh may own it."
+                ) {
+                    Button("Apply Settings") {
+                        applyMobileSettings(delay: 0)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            } else if case .read(_, let mismatch)? = mobileListenerReport,
                mismatch != .consistent,
                !isDaemonRestarting {
                 SettingsCardDivider()
@@ -2469,8 +2484,8 @@ struct SettingsView: View {
                     "Mobile Listener Differs From Settings",
                     verbatimSubtitle: mobileListenerMismatchMessage(mismatch)
                 ) {
-                    Button("Restart Daemon") {
-                        scheduleDaemonRestart(delay: 0)
+                    Button("Apply Settings") {
+                        applyMobileSettings(delay: 0)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -2506,7 +2521,7 @@ struct SettingsView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                     .onChange(of: mobileAuth) { _ in
-                        scheduleDaemonRestart(delay: 0)
+                        applyMobileSettings(delay: 0)
                     }
                 }
 
@@ -2522,7 +2537,7 @@ struct SettingsView: View {
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .onChange(of: mobileAllowedLogins) { _ in
-                                scheduleDaemonRestart(delay: 1.5)
+                                applyMobileSettings(delay: 1.5)
                             }
                     }
                 }
@@ -2534,14 +2549,14 @@ struct SettingsView: View {
                         .textFieldStyle(.roundedBorder)
                         .multilineTextAlignment(.trailing)
                         .onChange(of: mobilePort) { _ in
-                            scheduleDaemonRestart(delay: 1.5)
+                            applyMobileSettings(delay: 1.5)
                         }
                 }
             }
 
             SettingsCardDivider()
 
-            SettingsCardNote("Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve; the daemon restarts when the connection settings change.")
+            SettingsCardNote("Only shown panes can be reached, and only on loopback. Reach them from your phone through Tailscale Serve. Changes to these settings apply at once and keep your shells running.")
         }
 
         if mobileEnabled {
@@ -2598,22 +2613,22 @@ struct SettingsView: View {
             return ""
         case .daemonOff(let expectedAddr):
             return String(
-                format: LanguageSettings.localized("The background service has no mobile listener, but these settings expect one at %@. Restart the daemon to apply the settings. Restarting ends the sessions this daemon runs."),
+                format: LanguageSettings.localized("The background service has no mobile listener, but these settings expect one at %@."),
                 expectedAddr
             )
         case .daemonOn(let actualAddr):
             return String(
-                format: LanguageSettings.localized("The background service still accepts mobile connections at %@ although these settings turn them off. Restart the daemon to apply the settings. Restarting ends the sessions this daemon runs."),
+                format: LanguageSettings.localized("The background service still accepts mobile connections at %@ although these settings turn them off."),
                 actualAddr
             )
         case let .addressDiffers(expectedAddr, actualAddr):
             return String(
-                format: LanguageSettings.localized("The background service accepts mobile connections at %@, but these settings expect %@. Restart the daemon to apply the settings. Restarting ends the sessions this daemon runs."),
+                format: LanguageSettings.localized("The background service accepts mobile connections at %@, but these settings expect %@."),
                 actualAddr, expectedAddr
             )
         case .listenerFailed(let addr):
             return String(
-                format: LanguageSettings.localized("The background service could not start its mobile listener at %@. Another process may be using the port; see the daemon log. Restart the daemon to try again. Restarting ends the sessions this daemon runs."),
+                format: LanguageSettings.localized("The background service could not start its mobile listener at %@. Another process may be using the port; see the daemon log."),
                 addr
             )
         }
@@ -2646,6 +2661,31 @@ struct SettingsView: View {
                 mobileListenerReport = report
             }
         }
+    }
+
+    /// Gives the running daemon the mobile settings, which keeps its shells.
+    /// A daemon too old for that takes the restart, which asks first when it
+    /// ends shells. Applies share one queue and read the settings when they
+    /// run, so the last change wins.
+    private func applyMobileSettings(delay: TimeInterval) {
+        mobileApplyWork?.cancel()
+        let daemon = resolvedDaemon
+        let work = DispatchWorkItem {
+            let outcome = RemoteExposureStore.applyMobileListener(
+                expected: TermMeshDaemon.shared.expectedMobileListenerEnvironment(),
+                to: daemon
+            )
+            DispatchQueue.main.async {
+                mobileSettingsRefused = outcome == .refused
+                if outcome == .needsRestart {
+                    scheduleDaemonRestart(delay: 0)
+                } else {
+                    refreshMobileListenerState()
+                }
+            }
+        }
+        mobileApplyWork = work
+        Self.mobileListenerRefreshQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// The port the daemon will actually bind, mirroring TermMeshDaemon.mobilePort.

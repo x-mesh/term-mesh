@@ -406,6 +406,52 @@ final class MobileListenerMismatchTests: XCTestCase {
     }
 }
 
+/// Settings changes go to the running daemon, which keeps its shells; only a
+/// daemon that cannot take them is restarted.
+final class MobileListenerApplyTests: XCTestCase {
+    private let status = #"{"listener_enabled": false, "listener_configurable": true}"#
+
+    func testTurningOnSendsEverySetting() throws {
+        let daemon = ScriptedDaemon()
+        daemon.replies = ["remote.status": status, "remote.configure": #"{"status": "ok"}"#]
+        let expected = [
+            "TERM_MESH_MOBILE_ENABLED": "1", "TERM_MESH_MOBILE_ADDR": "127.0.0.1:9877",
+            "TERM_MESH_MOBILE_AUTH": "tailscale", "TERM_MESH_MOBILE_ALLOWED_LOGINS": "me@example.com",
+        ]
+        XCTAssertEqual(RemoteExposureStore.applyMobileListener(expected: expected, to: daemon), .applied)
+        let call = try XCTUnwrap(daemon.calls.last)
+        XCTAssertEqual(call.method, "remote.configure")
+        XCTAssertEqual(call.params["enabled"] as? Bool, true)
+        XCTAssertEqual(call.params["addr"] as? String, "127.0.0.1:9877")
+        XCTAssertEqual(call.params["auth"] as? String, "tailscale")
+        XCTAssertEqual(call.params["allowed_logins"] as? String, "me@example.com")
+    }
+
+    func testTurningOffSendsOnlyOff() throws {
+        let daemon = ScriptedDaemon()
+        daemon.replies = ["remote.status": status, "remote.configure": #"{"status": "ok"}"#]
+        XCTAssertEqual(RemoteExposureStore.applyMobileListener(expected: nil, to: daemon), .applied)
+        let call = try XCTUnwrap(daemon.calls.last)
+        XCTAssertEqual(call.params["enabled"] as? Bool, false)
+        XCTAssertEqual(call.params.count, 1)
+    }
+
+    func testARefusalIsReportedAndDoesNotAskForARestart() {
+        let daemon = ScriptedDaemon()
+        daemon.replies = ["remote.status": status]
+        XCTAssertEqual(RemoteExposureStore.applyMobileListener(expected: nil, to: daemon), .refused)
+    }
+
+    func testAnOldOrAbsentDaemonNeedsARestart() {
+        let old = ScriptedDaemon()
+        old.replies = ["remote.status": #"{"listener_enabled": false}"#]
+        XCTAssertEqual(RemoteExposureStore.applyMobileListener(expected: nil, to: old), .needsRestart)
+        XCTAssertEqual(old.calls.map(\.method), ["remote.status"])
+        XCTAssertEqual(RemoteExposureStore.applyMobileListener(expected: nil, to: ScriptedDaemon()), .needsRestart)
+        XCTAssertEqual(RemoteExposureStore.applyMobileListener(expected: nil, to: nil), .needsRestart)
+    }
+}
+
 // MARK: - EnableSpec
 
 @MainActor

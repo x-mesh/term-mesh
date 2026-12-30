@@ -1278,3 +1278,85 @@ fn a_replacement_keeps_the_open_file_limit_new_shells_get() {
         assert_eq!(limit_of_new_shell(image), "300", "{image} image");
     }
 }
+
+/// The answer of the mobile page's health check, or None when nothing listens.
+fn mobile_health(port: u16) -> Option<String> {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(BUDGET)).ok()?;
+    stream
+        .write_all(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nTailscale-User-Login: me@example.com\r\n\r\n")
+        .ok()?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).ok()?;
+    Some(reply)
+}
+
+fn replace_in_place(host: &Host) {
+    let image = host.status()["image_started_at_ms"].clone();
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the new image", || {
+        host.call("daemon.status", json!({}))
+            .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image)
+    });
+}
+
+#[test]
+fn the_mobile_listener_changes_without_a_restart_and_survives_a_replacement() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let addr = format!("127.0.0.1:{port}");
+    let host = Host::start(&[]);
+    let configure = |params: Value| host.call("remote.configure", params).expect("an answer");
+    let on = |login: &str| json!({"enabled": true, "addr": addr, "auth": "tailscale", "allowed_logins": login});
+
+    // Only the app that owns the daemon may open the listener.
+    let refused = configure(on("me@example.com"));
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("owns this daemon")),
+        "{refused}"
+    );
+    assert_eq!(mobile_health(port), None);
+    host.wait("a claim", || {
+        host.call("daemon.owner.claim", json!({"pid": std::process::id()}))
+            .is_some_and(|reply| reply["error"].is_null())
+    });
+
+    let shell = host.wait_for_output(1)["pid"].clone();
+    let before = host.status();
+    let bad = configure(json!({"enabled": true, "addr": "0.0.0.0:1"}));
+    assert!(!bad["error"].is_null(), "{bad}");
+
+    let reply = configure(on("me@example.com"));
+    assert_eq!(reply["result"]["listener_serving"], true, "{reply}");
+    assert!(mobile_health(port).unwrap().starts_with("HTTP/1.1 200"));
+    configure(on("you@example.com"));
+    assert!(mobile_health(port).unwrap().starts_with("HTTP/1.1 403"));
+    configure(on("me@example.com"));
+
+    let after = host.status();
+    assert_eq!(after["pid"], before["pid"]);
+    assert_eq!(after["image_started_at_ms"], before["image_started_at_ms"]);
+    assert_eq!(host.surface().expect("probe")["pid"], shell);
+
+    replace_in_place(&host);
+    host.wait("the listener of the new image", || {
+        mobile_health(port).is_some()
+    });
+    assert!(mobile_health(port).unwrap().starts_with("HTTP/1.1 200"));
+
+    configure(json!({"enabled": false}));
+    assert_eq!(mobile_health(port), None);
+    replace_in_place(&host);
+    let status = host.call("remote.status", json!({})).expect("a status")["result"].clone();
+    assert_eq!(status["listener_enabled"], false, "{status}");
+    assert_eq!(status["listener_configurable"], true, "{status}");
+    assert_eq!(mobile_health(port), None);
+    let surface = host.surface().expect("probe");
+    assert_eq!(surface["pid"], shell, "the same shell all along");
+    assert_eq!(surface["live"], true);
+}

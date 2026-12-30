@@ -129,7 +129,8 @@ daemon control socket RPC. 이름은 `watch.*`를 따른다.
 | `remote.on` | `{surface_id, kind, team_name?, app_socket?, agent_cli?, title?, cwd?, keys?, ttl_secs?, owner?}` | `{entry, url, listener_enabled}` |
 | `remote.off` | `{surface_id}` | `{removed: bool}` |
 | `remote.sync` | `{app_socket, entries: [remote.on 입력], show?: [surface_id]}` | `{hidden, rejected, count}`. 그 app의 `auto` entry를 `entries`로 통째로 바꾼다 |
-| `remote.status` | `{surface_id?}` | entry 또는 전체 목록과 `listener_enabled`, `listener_serving`. `listener_enabled`는 daemon이 받은 환경 값이고, `listener_serving`은 listener가 바인드에 성공해 지금 연결을 받는지다 |
+| `remote.status` | `{surface_id?}` | entry 또는 전체 목록과 `listener_enabled`, `listener_serving`. `listener_enabled`는 daemon에 적용된 설정이고, `listener_serving`은 listener가 바인드에 성공해 지금 연결을 받는지다. `listener_configurable`은 `remote.configure`를 쓸 수 있는 daemon이라는 표시다 |
+| `remote.configure` | `{enabled, addr?, auth?, allowed_logins?}` | `{listener_enabled, listener_serving, listener_addr, listener_error}`. 매번 전체 설정을 보내며, daemon을 소유한 app만 부를 수 있다(§4.4) |
 | `remote.list` | `{}` | 만료 entry와 app socket이 사라진 entry를 prune한 뒤 반환(`pruned` 포함). surface 자체의 소멸은 listener가 app의 `not_found`로 관찰해 lazy하게 제거 |
 
 `app_socket`은 `tm-agent remote on`이 pane env의 `TERMMESH_SOCKET_PATH`에서 읽어
@@ -223,6 +224,11 @@ wake instruction으로 깨어나고, 일반 pane은 텍스트가 그대로 타�
 | `TERM_MESH_MOBILE_AUTH` | `tailscale` | `loopback`은 개발 전용, 기동 시 warn 로그 |
 | `TERM_MESH_MOBILE_ALLOWED_LOGINS` | 없음 | 쉼표 구분 tailnet login. 비어 있으면 모두 403 |
 
+- 환경 변수는 daemon이 시작할 때의 값이다. 실행 중에는 `remote.configure`가 daemon을
+  재시작하지 않고 listener만 바꾸므로 셸과 에이전트가 유지된다. 인증과 허용 login은
+  이미 열린 연결의 다음 요청부터 적용되고, 포트를 바꾸면 이전 포트를 닫고 새 포트를 연다.
+  daemon을 무중단으로 교체하면 바뀐 설정을 새 daemon에 환경 변수로 넘긴다. 이 RPC가 없는
+  이전 버전의 daemon은 재시작해야 설정이 적용되며, 앱이 먼저 확인을 받는다.
 - tagged app은 `reload.sh`가 태그별 포트를 넘겨 production과 충돌하지 않게 한다
   (`TERM_MESH_HTTP_DISABLED`를 처리하는 `Sources/TermMeshDaemon.swift:538` 부근).
 - 모바일 페이지는 외부 asset 없이 `Resources/mobile/{index.html,app.js,app.css}`
@@ -523,7 +529,7 @@ pane 각각 `/rc on` → 읽기 → 텍스트 → 키가 동작.
 ### Phase 2 — Tailscale
 
 구현: Settings ▸ Dashboard 아래 "Mobile Remote Control" 카드(토글, 인증 모드, 허용
-login, 포트; 바꾸면 daemon 자동 재시작), `tm-agent remote on|status`가
+login, 포트; 바꾸면 daemon 재시작 없이 적용), `tm-agent remote on|status`가
 `tailscale serve status --json`을 읽어 `tailnet:` 줄을 덧붙임(Serve가 없으면 실행할
 명령을, Funnel이 켜져 있으면 경고를 출력). term-mesh는 tailscale 상태를 바꾸지 않는다.
 
@@ -533,7 +539,7 @@ login, 포트; 바꾸면 daemon 자동 재시작), `tm-agent remote on|status`�
 # 1. Settings ▸ Dashboard ▸ Mobile Remote Control
 #    - 켜기, Authentication = Tailscale identity, Allowed Logins = 자기 tailnet login
 #      (`tailscale status --json`의 Self.UserID에 해당하는 User.LoginName, 예: you@example.com)
-#    - 포트는 기본 9877. daemon이 자동 재시작된다.
+#    - 포트는 기본 9877. daemon 재시작 없이 적용된다.
 # 2. Serve로 loopback listener를 tailnet HTTPS로 노출 (Funnel은 절대 켜지 않는다)
 tailscale serve --bg 9877
 tailscale serve status            # https://<mac>.<tailnet>.ts.net → http://127.0.0.1:9877

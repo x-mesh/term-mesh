@@ -251,6 +251,7 @@ pub struct Context {
     /// §4.1). `remote.on/off/status/list` mutate it; the mobile listener in
     /// `crate::http_mobile` reads it. In-memory only.
     pub remote_registry: crate::remote::SharedRegistry,
+    pub mobile_listener: Arc<crate::http_mobile::ListenerControl>,
     pub pair_reviews: Arc<tokio::sync::Mutex<HashMap<String, PairReviewRun>>>,
     pub pane_tracker: PaneTracker,
     pub event_tx: EventSender,
@@ -1450,6 +1451,7 @@ pub async fn serve(
         tokio::sync::mpsc::UnboundedSender<crate::headless::one_shot::WatchCheckOutcome>,
     >,
     remote_registry: crate::remote::SharedRegistry,
+    mobile_listener: Arc<crate::http_mobile::ListenerControl>,
     // Owned by `main` so the mobile listener can read the same correlation
     // rather than poll the process table a second time.
     pane_tracker: PaneTracker,
@@ -1487,6 +1489,7 @@ pub async fn serve(
         watch_runner,
         watch_sink,
         remote_registry,
+        mobile_listener,
         pair_reviews: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         pane_tracker,
         event_tx,
@@ -4530,11 +4533,64 @@ async fn dispatch(req: &Request, ctx: &Context, peer_pid: Option<u32>) -> Respon
                             "listener_enabled": listener_enabled,
                             "listener_serving": listener_serving,
                             "listener_addr": listener_addr.map(|a| a.to_string()),
+                            // `remote.configure` exists: the app can change the
+                            // listener without restarting this daemon.
+                            "listener_configurable": true,
                             "now": now,
                         })),
                     }
                 }
                 Err(e) => Err(format!("invalid params: {e}")),
+            }
+        }
+        // Turn the mobile listener on or off, or change it, in this running
+        // daemon. The caller sends every setting each time. Only the owning
+        // app may: a process inside a pane could otherwise open the listener
+        // to every local client.
+        "remote.configure" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct P {
+                enabled: bool,
+                #[serde(default)]
+                addr: String,
+                #[serde(default)]
+                auth: Option<String>,
+                #[serde(default)]
+                allowed_logins: Option<String>,
+            }
+            let config = |p: P| -> Result<Option<crate::http_mobile::MobileConfig>, String> {
+                if !p.enabled {
+                    return Ok(None);
+                }
+                Ok(Some(crate::http_mobile::MobileConfig {
+                    addr: crate::remote::parse_loopback_addr(&p.addr)?,
+                    auth: crate::http_mobile::AuthMode::parse(p.auth.as_deref())?,
+                    allowed_logins: crate::http_mobile::parse_logins(p.allowed_logins.as_deref()),
+                }))
+            };
+            if peer_pid.is_none() || peer_pid != ctx.runtime_owner.owner_pid() {
+                Err("only the app that owns this daemon can change the mobile listener".to_string())
+            } else {
+                match serde_json::from_value::<P>(req.params.clone())
+                    .map_err(|e| e.to_string())
+                    .and_then(config)
+                {
+                    Ok(config) => {
+                        let error = ctx.mobile_listener.apply(config).await.err();
+                        if let Some(error) = &error {
+                            tracing::error!("{error}");
+                        }
+                        Ok(serde_json::json!({
+                            "status": "ok",
+                            "listener_enabled": crate::remote::listener_enabled(),
+                            "listener_serving": crate::remote::listener_serving(),
+                            "listener_addr": crate::remote::listener_addr().ok().map(|a| a.to_string()),
+                            "listener_error": error,
+                        }))
+                    }
+                    Err(e) => Err(format!("invalid params: {e}")),
+                }
             }
         }
         "remote.list" => {
