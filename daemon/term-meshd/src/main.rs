@@ -49,6 +49,7 @@ mod watch_controller;
 mod watcher;
 mod worktree;
 
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -359,8 +360,12 @@ fn main() -> anyhow::Result<()> {
     // While this is still the only thread: it edits the environment.
     live_upgrade::take_inherited_env();
     if let Err(error) = socket::take_control_listener() {
-        // Logging is not set up yet.
-        eprintln!("control listener not inherited, binding afresh: {error}");
+        // Logging is not set up yet. `eprintln!` panics when stderr cannot be
+        // written, which on a full disk would cost every shell.
+        let _ = writeln!(
+            std::io::stderr(),
+            "control listener not inherited, binding afresh: {error}"
+        );
     }
     limit_malloc_arenas();
     async_main()
@@ -374,7 +379,13 @@ async fn async_main() -> anyhow::Result<()> {
 
     // The app and systemd hand stdout a file or the journal; colour escapes
     // there split `key=value` fields and defeat grep.
+    //
+    // A line that cannot be written is dropped. By default the subscriber
+    // reports it with `eprintln!`, and the app sends stderr to the same log
+    // file: on a full disk that write failed too, and its panic ended the
+    // daemon and every shell.
     tracing_subscriber::fmt()
+        .log_internal_errors(false)
         .with_env_filter(EnvFilter::from_default_env().add_directive("term_meshd=debug".parse()?))
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
