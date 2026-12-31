@@ -44,11 +44,12 @@ def shell_pids(owner_socket, ids):
     result = {}
     for sid in ids:
         nonce = uuid.uuid4().hex[:8]
-        marker = re.compile(rb"PROBE_" + nonce.encode() + rb"=(d+)!")
+        marker = re.compile(rb"PROBE_" + nonce.encode() + rb"=([0-9]+)!")
         with PeerClient(owner_socket) as conn:
             conn.handshake()
             conn.attach_surface(sid)
-            conn._send(input=pb.Input(surface_id=sid, keys=f"printf 'PROBE_{nonce}=%s!\n' $$".encode()))
+            keys = f"echo PROBE_{nonce}=$!".encode() + bytes([13])
+            conn._send(input=pb.Input(surface_id=sid, keys=keys))
             output = bytearray()
             deadline = time.monotonic() + 10
             while not (answer := marker.search(output)):
