@@ -10149,10 +10149,12 @@ mod tests {
         let host = PeerHost::new(manager);
         let mut abandoned = false;
         for _ in 0..50 {
-            // A zero timeout polls once and drops the future at its first wait.
-            match tokio::time::timeout(std::time::Duration::ZERO, host.park_for_handoff()).await {
-                Err(_) => abandoned = true,
-                Ok(_) => host.resume_after_handoff(),
+            // Polled once and dropped at its first wait. A zero timeout can run
+            // to the next millisecond, long enough for the reader to park.
+            tokio::select! {
+                biased;
+                _ = host.park_for_handoff() => host.resume_after_handoff(),
+                _ = std::future::ready(()) => abandoned = true,
             }
             assert!(!host.surface_admission.lock().unwrap().closed);
             if abandoned {
