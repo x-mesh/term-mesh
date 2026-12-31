@@ -1337,7 +1337,7 @@ impl Drop for ReaderWake {
 struct PtyOutput {
     filter: QueryFilter,
     broadcast_batch: PtyBroadcastBatch,
-    /// One debug line per burst of output: where the reader's time went
+    /// One debug line per slow burst of output: where the reader's time went
     /// between its input and the broadcast.
     timing: super::burst_timing::BurstTiming<6>,
     idle_compression: IdleCompression,

@@ -328,7 +328,7 @@ async fn writer_loop(
     mut rx: mpsc::Receiver<Envelope>,
     connection_id: u64,
 ) {
-    // One debug line per burst of frames: how long the writer waited for
+    // One debug line per slow burst of frames: how long the writer waited for
     // a frame and how long the socket took each one.
     let mut timing = super::burst_timing::BurstTiming::new(["wait", "write"]);
     loop {
@@ -2171,7 +2171,7 @@ fn spawn_attach_relay(
         // `None` once the reader finished: nothing more can arrive.
         let mut drain_budget: Option<usize> = None;
         let mut observed_exit = false;
-        // One debug line per burst of output: where this relay's time went
+        // One debug line per slow burst of output: where this relay's time went
         // between the broadcast and the connection's writer.
         let mut timing = super::burst_timing::BurstTiming::new(["wait", "build", "send"]);
         loop {
