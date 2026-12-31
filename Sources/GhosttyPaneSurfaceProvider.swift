@@ -3912,19 +3912,20 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
         isRemoteOrigin && !hasSessionOwnerSurface && !inPeerMirror && !ownerIsThisMac && everAttached
     }
 
-    /// A relay leaf is listed whether or not its surface is realized here:
-    /// the viewer attaches it on its owner, and a leaf that came and went with
-    /// this Mac's rendering would be closed on the viewer. Every other leaf
-    /// still needs a realized surface, which is what makes it attachable.
+    /// A viewer attaches a relay leaf or session-owner pane on its owner,
+    /// even before this Mac opens the restored workspace. Only panes whose
+    /// bytes the app serves need its local rendering surface.
     @MainActor
-    static func layoutGridSize(of terminal: TerminalPanel, isRelayLeaf: Bool) -> (cols: UInt32, rows: UInt32)? {
+    static func layoutGridSize(
+        of terminal: TerminalPanel, isRelayLeaf: Bool, sessionOwnerSurfaceID: Data?
+    ) -> (cols: UInt32, rows: UInt32)? {
         if let pointer = terminal.surface.surface {
             let size = ghostty_surface_size(pointer)
             let grid = (cols: UInt32(size.columns), rows: UInt32(size.rows))
             terminal.lastLayoutGridSize = grid
             return grid
         }
-        guard isRelayLeaf else { return nil }
+        guard isRelayLeaf || sessionOwnerSurfaceID != nil else { return nil }
         return terminal.lastLayoutGridSize ?? (cols: 0, rows: 0)
     }
 
@@ -3985,6 +3986,13 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 terminal.paneOriginFacts(), exportEnabled: PeerFederationSettings.exportsPaneOrigins()
             )
         }
+        func listedGrid(_ terminal: TerminalPanel) -> (cols: UInt32, rows: UInt32)? {
+            guard listable(terminal) else { return nil }
+            return Self.layoutGridSize(
+                of: terminal, isRelayLeaf: origin(terminal) != nil,
+                sessionOwnerSurfaceID: sessionOwnerSurfaceID(terminal)
+            )
+        }
         switch node {
         case .pane(let pane):
             func tabTerminal(_ id: String) -> TerminalPanel? {
@@ -3997,8 +4005,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
             let selectedIndex = pane.selectedTabId.flatMap { id in pane.tabs.firstIndex { $0.id == id } }
             _ = Self.representativeTabIndex(selectedIndex: selectedIndex, tabCount: pane.tabs.count) { index in
                 guard let candidate = tabTerminal(pane.tabs[index].id),
-                      listable(candidate),
-                      let grid = Self.layoutGridSize(of: candidate, isRelayLeaf: origin(candidate) != nil)
+                      let grid = listedGrid(candidate)
                 else { return false }
                 representative = (candidate, grid)
                 return true
@@ -4034,8 +4041,7 @@ final class GhosttyPaneSurfaceProvider: PeerSurfaceProvider {
                 guard let tUUID = UUID(uuidString: tab.id),
                       let pUUID = workspace.surfaceIdToPanelId[TabID(uuid: tUUID)],
                       let term = workspace.panels[pUUID] as? TerminalPanel,
-                      listable(term),
-                      term.surface.surface != nil || origin(term) != nil
+                      listedGrid(term) != nil
                 else { return nil }
                 var t = Termmesh_Peer_V1_PaneTab()
                 t.surfaceID = surfaceIDBytes(term.surface.id)
