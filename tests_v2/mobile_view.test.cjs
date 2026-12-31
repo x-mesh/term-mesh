@@ -1237,6 +1237,9 @@ test('the chosen order survives a reload and an unknown one falls back', async (
   const unknown = page(panes, { 'term-mesh-sort': '"toString"' }, {}, { path: '/' });
   await settle();
   assert.deepEqual(unknown.rows(), ['# web', 'pane 10', '# server', 'pane 2']);
+  unknown.storage.set = () => { throw new Error('storage is full'); };
+  assert.throws(() => sortBy(unknown, 'name'), /storage is full/);
+  assert.deepEqual(unknown.rows(), ['# All panes', 'pane 2', 'pane 10'], 'the order applies even when it cannot be saved');
 });
 
 test('a poll updates a row in place so a tap in progress is not lost', async () => {

@@ -2523,9 +2523,10 @@
   el.pickerSort.value = state.pickerSort;
   el.pickerSort.addEventListener('change', function () {
     state.pickerSort = el.pickerSort.value;
-    window.localStorage.setItem('term-mesh-sort', JSON.stringify(state.pickerSort));
     renderPicker();
     el.pickerList.scrollTop = 0;
+    // Last: a browser that refuses to store throws here.
+    window.localStorage.setItem('term-mesh-sort', JSON.stringify(state.pickerSort));
   });
   [[el.pickerAll, 'all'], [el.pickerAgents, 'agents'], [el.pickerShells, 'shells']].forEach(function (filter) {
     filter[0].addEventListener('click', function () {
