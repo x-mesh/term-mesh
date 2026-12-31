@@ -363,7 +363,7 @@ fn handoff_path() -> PathBuf {
 }
 
 /// The file holds terminal contents, so it is the owner's alone.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

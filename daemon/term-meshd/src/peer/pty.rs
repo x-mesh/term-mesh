@@ -684,6 +684,10 @@ pub fn write_all(master_fd: RawFd, bytes: &[u8]) -> io::Result<()> {
             )
         };
         if n > 0 {
+            #[cfg(all(test, feature = "path-bench"))]
+            if bytes == b"k" {
+                super::path_bench::wrote_key();
+            }
             offset += n as usize;
             continue;
         }

@@ -394,11 +394,23 @@ fn send_broadcast_batch_output(tx: &broadcast::Sender<PtyChunk>, output: PtyBroa
     match output {
         PtyBroadcastBatchOutput::None => {}
         PtyBroadcastBatchOutput::One(chunk) => {
+            #[cfg(all(test, feature = "path-bench"))]
+            let end = chunk.seq + chunk.bytes.len() as u64;
             let _ = tx.send(chunk);
+            #[cfg(all(test, feature = "path-bench"))]
+            super::path_bench::broadcast_end(end);
         }
         PtyBroadcastBatchOutput::Two(first, second) => {
+            #[cfg(all(test, feature = "path-bench"))]
+            let end = first.seq + first.bytes.len() as u64;
             let _ = tx.send(first);
+            #[cfg(all(test, feature = "path-bench"))]
+            super::path_bench::broadcast_end(end);
+            #[cfg(all(test, feature = "path-bench"))]
+            let end = second.seq + second.bytes.len() as u64;
             let _ = tx.send(second);
+            #[cfg(all(test, feature = "path-bench"))]
+            super::path_bench::broadcast_end(end);
         }
     }
 }
@@ -1447,6 +1459,8 @@ impl PtyOutput {
         let replaying = std::time::Instant::now();
         self.timing.add(3, replaying - feeding);
         if let Ok(mut replay) = surface.replay.lock() {
+            #[cfg(all(test, feature = "path-bench"))]
+            super::path_bench::observe(1, replaying.elapsed());
             replay.push_pty(&chunk);
         }
         let broadcasting = std::time::Instant::now();
@@ -1461,6 +1475,8 @@ impl PtyOutput {
         );
         let sent = std::time::Instant::now();
         self.timing.add(5, sent - broadcasting);
+        #[cfg(all(test, feature = "path-bench"))]
+        super::path_bench::observe(0, sent - reading);
         self.timing.event(chunk_len, reading, sent);
     }
 
@@ -1666,6 +1682,8 @@ fn pump_pty(
         // Safety: read on the nonblocking PTY master into `buf`.
         let n = unsafe { libc::read(src_fd, buf.as_mut_ptr() as *mut _, buf.len()) };
         if n > 0 {
+            #[cfg(all(test, feature = "path-bench"))]
+            super::path_bench::pump_read(src_fd, n as usize);
             pend.extend_from_slice(&buf[..n as usize]);
             if pend.len() >= PTY_PUMP_FLUSH_BYTES && !flush(&mut pend) {
                 return;
@@ -2639,6 +2657,8 @@ impl PtySurface {
                 None
             }
         };
+        #[cfg(all(test, feature = "path-bench"))]
+        super::path_bench::READER_FD.set(master_fd);
         let mut pump = start_pump();
         let mut output = PtyOutput::new(pty, filter);
         let mut buf = vec![0u8; READ_BUF_SIZE];

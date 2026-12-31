@@ -13,6 +13,9 @@ path = "src/main.rs"
 name = "mesh_sync_scale"
 harness = false
 
+[features]
+path-bench = []
+
 [dependencies]
 # Async runtime
 tokio = { version = "1", features = ["full"] }
