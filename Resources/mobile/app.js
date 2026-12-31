@@ -25,6 +25,10 @@
   var PROMPT_CONTEXT_SHOWN = 2;
   var SCREEN_LINES = 200;
   var BOTTOM_SLACK_PX = 24;
+  var KEYBOARD_ROW_PX = 80;
+  var KEYBOARD_OPEN_RATIO = 0.55;
+  var KEYBOARD_OPEN_MS = 800;
+  var PAN_SETTLE_MS = 150;
   // xterm-style 16-color palette; 16–231 is the 6x6x6 cube, 232–255 grays.
   var ANSI16 = [
     '#000000', '#cd3131', '#0dbc79', '#e5e510', '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
@@ -423,9 +427,102 @@
     }, 3000);
   }
 
+  // Resizing a list clamps or strands its scroll position; a reader who was at
+  // the newest output stays there.
+  function keepingBottom(change) {
+    var lists = [el.chatList, el.screen].filter(isAtBottom);
+    change();
+    lists.forEach(function (list) { list.scrollTop = list.scrollHeight; });
+  }
+
   function fitTextarea() {
-    el.text.style.height = 'auto';
-    el.text.style.height = (el.text.scrollHeight + el.text.offsetHeight - el.text.clientHeight) + 'px';
+    keepingBottom(function () {
+      el.text.style.height = 'auto';
+      el.text.style.height = (el.text.scrollHeight + el.text.offsetHeight - el.text.clientHeight) + 'px';
+    });
+  }
+
+  // iOS lays its keyboard over the page and pans the page to reveal the caret,
+  // and WebKit has no `interactive-widget` to change that. Scroll events arrive
+  // after the pan is on screen, so chasing it shakes the page. While a field has
+  // focus the body is pinned to the visible area early enough, and the composer
+  // kept high enough, that iOS has nothing to reveal.
+  function followKeyboard() {
+    var viewport = window.visualViewport;
+    if (!viewport) { return; }
+    var body = document.body;
+    var agent = window.navigator.userAgent;
+    var typing = false;
+    var lowest = 0;
+    var full = 0;
+    var width = 0;
+    var timer = null;
+
+    function isField(node) {
+      return !!node && (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT');
+    }
+
+    function isZoomed() { return viewport.scale > 1.01; }
+
+    function place(height, top) {
+      keepingBottom(function () {
+        body.style.height = height + 'px';
+        body.style.top = top + 'px';
+      });
+    }
+
+    function measure(open) {
+      if (viewport.width !== width) {
+        width = viewport.width;
+        lowest = open ? viewport.height : 0;
+        full = 0;
+      }
+      full = Math.max(full, viewport.height);
+    }
+
+    function later(ms) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(fit, ms);
+    }
+
+    // The keyboard drops and restores its accessory row as text is composed.
+    // Holding the lowest height keeps the composer still through that.
+    function fit() {
+      if (!typing || isZoomed()) { return; }
+      window.clearTimeout(timer);
+      measure(lowest > 0);
+      var spare = viewport.height - lowest;
+      if (spare >= 0 && spare <= KEYBOARD_ROW_PX) {
+        place(lowest, viewport.offsetTop);
+        return;
+      }
+      if (lowest ? spare < 0 : viewport.height < full * 0.85) { lowest = viewport.height; }
+      place(viewport.height, viewport.offsetTop);
+    }
+
+    body.classList.toggle('ios-chrome', /CriOS\//.test(agent));
+    viewport.addEventListener('resize', fit);
+    viewport.addEventListener('scroll', function () { if (typing) { later(PAN_SETTLE_MS); } });
+    document.addEventListener('focusin', function (ev) {
+      if (!isField(ev.target) || typing || isZoomed()) { return; }
+      typing = true;
+      body.classList.toggle('typing', true);
+      if (!/iPhone|iPad/.test(agent)) { fit(); return; }
+      measure(false);
+      place(lowest || Math.round(viewport.height * KEYBOARD_OPEN_RATIO), viewport.offsetTop);
+      // A hardware keyboard opens nothing, so no resize follows.
+      later(KEYBOARD_OPEN_MS);
+    });
+    document.addEventListener('focusout', function (ev) {
+      if (!typing || isField(ev.relatedTarget)) { return; }
+      typing = false;
+      window.clearTimeout(timer);
+      keepingBottom(function () {
+        body.classList.toggle('typing', false);
+        body.style.height = '';
+        body.style.top = '';
+      });
+    });
   }
 
   function requestId() {
@@ -2482,6 +2579,7 @@
   // Which app this page belongs to: a tagged Debug app serves the same page
   // on another port, and without this a viewer cannot tell them apart.
   localizePage();
+  followKeyboard();
 
   api('GET', '/api/health')
     .then(function (health) {
