@@ -462,6 +462,8 @@
       return !!node && (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT');
     }
 
+    function isZoomed() { return viewport.scale > 1.01; }
+
     function place(height, top) {
       keepingBottom(function () {
         body.style.height = height + 'px';
@@ -469,8 +471,12 @@
       });
     }
 
-    function measure() {
-      if (viewport.width !== width) { width = viewport.width; lowest = 0; full = 0; }
+    function measure(open) {
+      if (viewport.width !== width) {
+        width = viewport.width;
+        lowest = open ? viewport.height : 0;
+        full = 0;
+      }
       full = Math.max(full, viewport.height);
     }
 
@@ -482,15 +488,15 @@
     // The keyboard drops and restores its accessory row as text is composed.
     // Holding the lowest height keeps the composer still through that.
     function fit() {
-      if (!typing || viewport.scale > 1.01) { return; }
+      if (!typing || isZoomed()) { return; }
       window.clearTimeout(timer);
-      measure();
+      measure(lowest > 0);
       var spare = viewport.height - lowest;
       if (spare >= 0 && spare <= KEYBOARD_ROW_PX) {
         place(lowest, viewport.offsetTop);
         return;
       }
-      if (viewport.height < full * 0.85 && (spare < 0 || !lowest)) { lowest = viewport.height; }
+      if (lowest ? spare < 0 : viewport.height < full * 0.85) { lowest = viewport.height; }
       place(viewport.height, viewport.offsetTop);
     }
 
@@ -498,11 +504,11 @@
     viewport.addEventListener('resize', fit);
     viewport.addEventListener('scroll', function () { if (typing) { later(PAN_SETTLE_MS); } });
     document.addEventListener('focusin', function (ev) {
-      if (!isField(ev.target) || typing) { return; }
+      if (!isField(ev.target) || typing || isZoomed()) { return; }
       typing = true;
       body.classList.toggle('typing', true);
       if (!/iPhone|iPad/.test(agent)) { fit(); return; }
-      measure();
+      measure(false);
       place(lowest || Math.round(viewport.height * KEYBOARD_OPEN_RATIO), viewport.offsetTop);
       // A hardware keyboard opens nothing, so no resize follows.
       later(KEYBOARD_OPEN_MS);

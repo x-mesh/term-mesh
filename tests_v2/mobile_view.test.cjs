@@ -1447,3 +1447,26 @@ test('an iPhone with a hardware keyboard gets the whole page back', async () => 
   p.expireReads(800);
   assert.equal(body.style.height, '690px');
 });
+
+test('a phone rotated with the keyboard open still ignores the accessory row', async () => {
+  const viewport = touchKeyboard(690);
+  const { body } = await typing(viewport, { userAgent: 'Mozilla/5.0 (iPhone) CriOS/160.0 Safari/604.1' });
+  viewport.change({ height: 386 });
+  viewport.change({ width: 844, height: 200 });
+  assert.equal(body.style.height, '200px');
+  viewport.change({ height: 260 });
+  assert.equal(body.style.height, '200px');
+  viewport.change({ height: 185 });
+  viewport.change({ height: 200 });
+  assert.equal(body.style.height, '185px');
+  viewport.change({ height: 390 });
+  assert.equal(body.style.height, '390px', 'a closed keyboard gives the space back');
+});
+
+test('a field focused while the page is zoomed in leaves the layout alone', async () => {
+  const viewport = Object.assign(touchKeyboard(345), { scale: 2 });
+  const { p, body } = await typing(viewport, { userAgent: 'Mozilla/5.0 (iPhone) CriOS/160.0 Safari/604.1' });
+  p.expireReads(800);
+  assert.equal(body.classList.contains('typing'), false);
+  assert.equal(body.style.height, undefined);
+});
