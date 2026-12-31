@@ -25,7 +25,10 @@
   var PROMPT_CONTEXT_SHOWN = 2;
   var SCREEN_LINES = 200;
   var BOTTOM_SLACK_PX = 24;
-  var KEYBOARD_ROW_PX = 60;
+  var KEYBOARD_ROW_PX = 80;
+  var KEYBOARD_OPEN_RATIO = 0.55;
+  var KEYBOARD_OPEN_MS = 800;
+  var PAN_SETTLE_MS = 150;
   // xterm-style 16-color palette; 16–231 is the 6x6x6 cube, 232–255 grays.
   var ANSI16 = [
     '#000000', '#cd3131', '#0dbc79', '#e5e510', '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
@@ -439,49 +442,75 @@
     });
   }
 
-  // iOS lays its keyboard over the page and pans the page to reveal the field,
-  // and WebKit has no `interactive-widget` to change that. While a field has
-  // focus the body is pinned to the visible area instead.
+  // iOS lays its keyboard over the page and pans the page to reveal the caret,
+  // and WebKit has no `interactive-widget` to change that. Scroll events arrive
+  // after the pan is on screen, so chasing it shakes the page. While a field has
+  // focus the body is pinned to the visible area early enough, and the composer
+  // kept high enough, that iOS has nothing to reveal.
   function followKeyboard() {
     var viewport = window.visualViewport;
     if (!viewport) { return; }
     var body = document.body;
+    var agent = window.navigator.userAgent;
     var typing = false;
-    var height = 0;
+    var lowest = 0;
+    var full = 0;
     var width = 0;
+    var timer = null;
 
     function isField(node) {
       return !!node && (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT');
     }
 
-    function fit() {
-      if (!typing || viewport.scale > 1.01) { return; }
-      // The iOS keyboard drops and restores its suggestion row as text is
-      // composed. Following each small growth would move the composer per key.
-      var grown = viewport.height - height;
-      if (viewport.width !== width || grown < 0 || grown > KEYBOARD_ROW_PX) {
-        height = viewport.height;
-        width = viewport.width;
-      }
+    function place(height, top) {
       keepingBottom(function () {
         body.style.height = height + 'px';
-        body.style.top = viewport.offsetTop + 'px';
+        body.style.top = top + 'px';
       });
     }
 
-    body.classList.toggle('ios-chrome', /CriOS\//.test(window.navigator.userAgent));
+    function measure() {
+      if (viewport.width !== width) { width = viewport.width; lowest = 0; full = 0; }
+      full = Math.max(full, viewport.height);
+    }
+
+    function later(ms) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(fit, ms);
+    }
+
+    // The keyboard drops and restores its accessory row as text is composed.
+    // Holding the lowest height keeps the composer still through that.
+    function fit() {
+      if (!typing || viewport.scale > 1.01) { return; }
+      window.clearTimeout(timer);
+      measure();
+      var spare = viewport.height - lowest;
+      if (spare >= 0 && spare <= KEYBOARD_ROW_PX) {
+        place(lowest, viewport.offsetTop);
+        return;
+      }
+      if (viewport.height < full * 0.85 && (spare < 0 || !lowest)) { lowest = viewport.height; }
+      place(viewport.height, viewport.offsetTop);
+    }
+
+    body.classList.toggle('ios-chrome', /CriOS\//.test(agent));
     viewport.addEventListener('resize', fit);
-    viewport.addEventListener('scroll', fit);
+    viewport.addEventListener('scroll', function () { if (typing) { later(PAN_SETTLE_MS); } });
     document.addEventListener('focusin', function (ev) {
       if (!isField(ev.target) || typing) { return; }
       typing = true;
-      width = 0;
       body.classList.toggle('typing', true);
-      fit();
+      if (!/iPhone|iPad/.test(agent)) { fit(); return; }
+      measure();
+      place(lowest || Math.round(viewport.height * KEYBOARD_OPEN_RATIO), viewport.offsetTop);
+      // A hardware keyboard opens nothing, so no resize follows.
+      later(KEYBOARD_OPEN_MS);
     });
     document.addEventListener('focusout', function (ev) {
       if (!typing || isField(ev.relatedTarget)) { return; }
       typing = false;
+      window.clearTimeout(timer);
       keepingBottom(function () {
         body.classList.toggle('typing', false);
         body.style.height = '';

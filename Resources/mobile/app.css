@@ -842,8 +842,9 @@ body.chat-mode .composer {
 }
 
 /* Chrome on iOS floats its autofill buttons over the bottom of the page and
-   offers no way to turn them off. */
-body.typing.ios-chrome .composer { padding-bottom: 28px; }
+   offers no way to turn them off. A caret in the lowest 74px counts as covered,
+   and iOS pans the page on every key to reveal it. */
+body.typing.ios-chrome .composer { padding-bottom: 70px; }
 
 body.chat-mode textarea {
   min-height: 46px;

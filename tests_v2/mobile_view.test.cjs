@@ -1372,6 +1372,8 @@ test('the page follows the visible area while a field has focus', async () => {
   assert.equal(body.style.height, '380px');
   assert.equal(body.style.top, '300px');
   viewport.change({ offsetTop: 0 }, 'scroll');
+  assert.equal(body.style.top, '300px', 'a pan in progress is not chased');
+  p.expireReads(150);
   assert.equal(body.style.top, '0px');
   p.focusOut(text);
   assert.equal(body.classList.contains('typing'), false);
@@ -1383,7 +1385,7 @@ test('a keyboard that shows and hides its suggestion row does not move the compo
   const viewport = touchKeyboard(700);
   const { body } = await typing(viewport);
   viewport.change({ height: 380 });
-  viewport.change({ height: 407 });
+  viewport.change({ height: 451 });
   assert.equal(body.style.height, '380px');
   viewport.change({ height: 380 });
   assert.equal(body.style.height, '380px');
@@ -1422,4 +1424,26 @@ test('only Chrome on iOS reserves room for its floating autofill buttons', async
   assert.equal(chrome.body.classList.contains('ios-chrome'), true);
   const safari = await typing(touchKeyboard(380), { userAgent: 'Mozilla/5.0 (iPhone) Version/27.0 Mobile Safari/604.1' });
   assert.equal(safari.body.classList.contains('ios-chrome'), false);
+});
+
+test('an iPhone makes room before the keyboard opens and remembers its height', async () => {
+  const userAgent = 'Mozilla/5.0 (iPhone) CriOS/160.0 Mobile Safari/604.1';
+  const viewport = touchKeyboard(690);
+  const { p, text, body } = await typing(viewport, { userAgent });
+  assert.equal(body.style.height, '380px', 'a first guess, before any keyboard was measured');
+  viewport.change({ height: 386 });
+  assert.equal(body.style.height, '386px');
+  p.focusOut(text);
+  viewport.change({ height: 690 });
+  p.focusIn(text);
+  assert.equal(body.style.height, '386px');
+  viewport.change({ height: 457 });
+  assert.equal(body.style.height, '386px', 'the accessory row arrives later without a jump');
+});
+
+test('an iPhone with a hardware keyboard gets the whole page back', async () => {
+  const viewport = touchKeyboard(690);
+  const { p, body } = await typing(viewport, { userAgent: 'Mozilla/5.0 (iPhone) Version/27.0 Safari/604.1' });
+  p.expireReads(800);
+  assert.equal(body.style.height, '690px');
 });
