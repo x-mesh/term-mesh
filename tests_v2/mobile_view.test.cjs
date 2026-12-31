@@ -88,6 +88,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
     {name:'deploy', invocation:'/deploy', kind:'skill', description:'배포 작업', source:'project', selectable:true},
   ];
   const copied = [];
+  const documentListeners = new Map();
   const document = {
     hidden: false, title: 'term-mesh', body: element(),
     getElementById(id) {
@@ -96,7 +97,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
     },
     createElement: element,
     createTextNode(text) { const node = element(); node.textContent = text; return node; },
-    addEventListener() {},
+    addEventListener(name, callback) { documentListeners.set(name, callback); },
     documentElement: { lang: 'en' },
     querySelectorAll(selector) {
       const name = selector.match(/^\[([\w-]+)\]$/)[1];
@@ -115,7 +116,8 @@ function page(initial, saved = {}, health = {}, options = {}) {
       back() { visited.pop(); location.pathname = visited.at(-1); windowListeners.get('popstate')(); },
     },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-    navigator: { language: options.language ?? 'en-US', clipboard: { writeText: async text => { copied.push(text); } } },
+    visualViewport: options.viewport,
+    navigator: { language: options.language ?? 'en-US', userAgent: options.userAgent ?? '', clipboard: { writeText: async text => { copied.push(text); } } },
     setInterval(callback, ms) { intervals.set(ms, callback); return ms; },
     clearInterval(ms) { intervals.delete(ms); },
     AbortController,
@@ -175,6 +177,8 @@ function page(initial, saved = {}, health = {}, options = {}) {
   vm.runInNewContext(source, { document, window, fetch, console, URL, Date, Promise, Map, Set });
   return {
     nodes, requests, storage, bodies, document, copied, markup, location,
+    focusIn(target) { documentListeners.get('focusin')?.({ target }); },
+    focusOut(target, relatedTarget = null) { documentListeners.get('focusout')?.({ target, relatedTarget }); },
     async open(id) {
       window.history.pushState(null, '', `/t/${id}`);
       windowListeners.get('popstate')();
@@ -1340,4 +1344,82 @@ test('a URL with a long run of closing brackets does not stall the page', async 
   const list = await chat([{ id: 'a1', kind: 'answered', text: 'https://example.com/' + ')'.repeat(50000) }]);
   assert.deepEqual(links(list), ['https://example.com/']);
   assert.ok(Date.now() - started < 1000);
+});
+
+function touchKeyboard(height) {
+  const listeners = new Map();
+  return {
+    height, width: 390, offsetTop: 0, scale: 1,
+    addEventListener(name, callback) { listeners.set(name, callback); },
+    change(next, event = 'resize') { Object.assign(this, next); listeners.get(event)(); },
+  };
+}
+
+async function typing(viewport, options = {}) {
+  const p = page([{ surface_id: 'pane-1', kind: 'pane', title: 'one', chat_capable: false }], {}, {}, { viewport, ...options });
+  await settle();
+  const text = p.nodes.get('text');
+  text.tagName = 'TEXTAREA';
+  p.focusIn(text);
+  return { p, text, body: p.document.body };
+}
+
+test('the page follows the visible area while a field has focus', async () => {
+  const viewport = touchKeyboard(700);
+  const { p, text, body } = await typing(viewport);
+  viewport.change({ height: 380, offsetTop: 300 });
+  assert.equal(body.classList.contains('typing'), true);
+  assert.equal(body.style.height, '380px');
+  assert.equal(body.style.top, '300px');
+  viewport.change({ offsetTop: 0 }, 'scroll');
+  assert.equal(body.style.top, '0px');
+  p.focusOut(text);
+  assert.equal(body.classList.contains('typing'), false);
+  assert.equal(body.style.height, '');
+  assert.equal(body.style.top, '');
+});
+
+test('a keyboard that shows and hides its suggestion row does not move the composer', async () => {
+  const viewport = touchKeyboard(700);
+  const { body } = await typing(viewport);
+  viewport.change({ height: 380 });
+  viewport.change({ height: 407 });
+  assert.equal(body.style.height, '380px');
+  viewport.change({ height: 380 });
+  assert.equal(body.style.height, '380px');
+  viewport.change({ height: 353 });
+  assert.equal(body.style.height, '353px');
+  viewport.change({ height: 700 });
+  assert.equal(body.style.height, '700px', 'a closed keyboard gives the space back');
+  viewport.change({ height: 380 });
+  viewport.change({ height: 400, width: 844 });
+  assert.equal(body.style.height, '400px', 'a rotated phone is measured again');
+});
+
+test('moving between fields keeps the layout and a pinch zoom does not resize it', async () => {
+  const viewport = touchKeyboard(380);
+  const { p, text, body } = await typing(viewport);
+  const other = { tagName: 'INPUT' };
+  p.focusOut(text, other);
+  assert.equal(body.classList.contains('typing'), true);
+  viewport.change({ height: 190, scale: 2 });
+  assert.equal(body.style.height, '380px');
+});
+
+test('a resize for the keyboard keeps the newest output in view', async () => {
+  const viewport = touchKeyboard(700);
+  const { p } = await typing(viewport);
+  const [screen, chat] = [p.nodes.get('screen'), p.nodes.get('chat-list')];
+  Object.assign(screen, { scrollHeight: 1000, clientHeight: 500, scrollTop: 500 });
+  Object.assign(chat, { scrollHeight: 1000, clientHeight: 500, scrollTop: 100 });
+  viewport.change({ height: 380 });
+  assert.equal(screen.scrollTop, 1000);
+  assert.equal(chat.scrollTop, 100, 'a reader who scrolled up stays there');
+});
+
+test('only Chrome on iOS reserves room for its floating autofill buttons', async () => {
+  const chrome = await typing(touchKeyboard(380), { userAgent: 'Mozilla/5.0 (iPhone) CriOS/140.0 Mobile Safari/604.1' });
+  assert.equal(chrome.body.classList.contains('ios-chrome'), true);
+  const safari = await typing(touchKeyboard(380), { userAgent: 'Mozilla/5.0 (iPhone) Version/27.0 Mobile Safari/604.1' });
+  assert.equal(safari.body.classList.contains('ios-chrome'), false);
 });

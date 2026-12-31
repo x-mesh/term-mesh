@@ -59,6 +59,16 @@ body {
   min-height: 100dvh;
 }
 
+/* app.js sets top and height to the area above the keyboard. */
+body.typing {
+  position: fixed;
+  left: 0;
+  right: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+
 .bar {
   position: sticky;
   top: 0;
@@ -830,6 +840,10 @@ body.chat-mode .composer {
   border-color: var(--line-soft);
   backdrop-filter: blur(18px) saturate(1.2);
 }
+
+/* Chrome on iOS floats its autofill buttons over the bottom of the page and
+   offers no way to turn them off. */
+body.typing.ios-chrome .composer { padding-bottom: 28px; }
 
 body.chat-mode textarea {
   min-height: 46px;

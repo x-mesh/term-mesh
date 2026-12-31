@@ -25,6 +25,7 @@
   var PROMPT_CONTEXT_SHOWN = 2;
   var SCREEN_LINES = 200;
   var BOTTOM_SLACK_PX = 24;
+  var KEYBOARD_ROW_PX = 60;
   // xterm-style 16-color palette; 16–231 is the 6x6x6 cube, 232–255 grays.
   var ANSI16 = [
     '#000000', '#cd3131', '#0dbc79', '#e5e510', '#2472c8', '#bc3fbc', '#11a8cd', '#e5e5e5',
@@ -423,9 +424,70 @@
     }, 3000);
   }
 
+  // Resizing a list clamps or strands its scroll position; a reader who was at
+  // the newest output stays there.
+  function keepingBottom(change) {
+    var lists = [el.chatList, el.screen].filter(isAtBottom);
+    change();
+    lists.forEach(function (list) { list.scrollTop = list.scrollHeight; });
+  }
+
   function fitTextarea() {
-    el.text.style.height = 'auto';
-    el.text.style.height = (el.text.scrollHeight + el.text.offsetHeight - el.text.clientHeight) + 'px';
+    keepingBottom(function () {
+      el.text.style.height = 'auto';
+      el.text.style.height = (el.text.scrollHeight + el.text.offsetHeight - el.text.clientHeight) + 'px';
+    });
+  }
+
+  // iOS lays its keyboard over the page and pans the page to reveal the field,
+  // and WebKit has no `interactive-widget` to change that. While a field has
+  // focus the body is pinned to the visible area instead.
+  function followKeyboard() {
+    var viewport = window.visualViewport;
+    if (!viewport) { return; }
+    var body = document.body;
+    var typing = false;
+    var height = 0;
+    var width = 0;
+
+    function isField(node) {
+      return !!node && (node.tagName === 'TEXTAREA' || node.tagName === 'INPUT');
+    }
+
+    function fit() {
+      if (!typing || viewport.scale > 1.01) { return; }
+      // The iOS keyboard drops and restores its suggestion row as text is
+      // composed. Following each small growth would move the composer per key.
+      var grown = viewport.height - height;
+      if (viewport.width !== width || grown < 0 || grown > KEYBOARD_ROW_PX) {
+        height = viewport.height;
+        width = viewport.width;
+      }
+      keepingBottom(function () {
+        body.style.height = height + 'px';
+        body.style.top = viewport.offsetTop + 'px';
+      });
+    }
+
+    body.classList.toggle('ios-chrome', /CriOS\//.test(window.navigator.userAgent));
+    viewport.addEventListener('resize', fit);
+    viewport.addEventListener('scroll', fit);
+    document.addEventListener('focusin', function (ev) {
+      if (!isField(ev.target) || typing) { return; }
+      typing = true;
+      width = 0;
+      body.classList.toggle('typing', true);
+      fit();
+    });
+    document.addEventListener('focusout', function (ev) {
+      if (!typing || isField(ev.relatedTarget)) { return; }
+      typing = false;
+      keepingBottom(function () {
+        body.classList.toggle('typing', false);
+        body.style.height = '';
+        body.style.top = '';
+      });
+    });
   }
 
   function requestId() {
@@ -2482,6 +2544,7 @@
   // Which app this page belongs to: a tagged Debug app serves the same page
   // on another port, and without this a viewer cannot tell them apart.
   localizePage();
+  followKeyboard();
 
   api('GET', '/api/health')
     .then(function (health) {
