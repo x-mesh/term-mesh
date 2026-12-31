@@ -1785,6 +1785,17 @@ pub enum RemoveWorkspaceError {
     LastWorkspace,
 }
 
+/// Undoes [`PeerHost::park_for_handoff`] when dropped. A panic between the
+/// stop and the `exec` ends only its own task; without this the daemon would
+/// run on with every shell's output stopped.
+pub struct ResumeOnDrop<'a>(pub &'a PeerHost);
+
+impl Drop for ResumeOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.resume_after_handoff();
+    }
+}
+
 impl PeerHost {
     /// Convenience constructor for callers that don't care about
     /// persistence (every existing test, and any future in-process
@@ -1915,13 +1926,10 @@ impl PeerHost {
                 return Err(super::surface::HandoffRefusal::ShuttingDown);
             }
         }
-        match self.pty.park_for_handoff().await {
-            Ok(manager) => Ok(self.handoff_with(manager)),
-            Err(refusal) => {
-                self.surface_admission.lock().unwrap().closed = false;
-                Err(refusal)
-            }
-        }
+        let resume = ResumeOnDrop(self);
+        let handoff = self.handoff_with(self.pty.park_for_handoff().await?);
+        std::mem::forget(resume);
+        Ok(handoff)
     }
 
     /// Undo [`PeerHost::park_for_handoff`] for a handoff that did not happen.
@@ -10121,6 +10129,37 @@ mod tests {
         for name in ["hand-a", "hand-b", "hand-c", "hand-d"] {
             assert!(manager.remove(&sid(name)));
         }
+    }
+
+    /// A handoff that stops halfway opens the host to new surfaces again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_handoff_abandoned_halfway_reopens_the_host() {
+        let manager = Arc::new(PtyManager::new());
+        let surface = PtySurface::spawn(
+            sid("abandoned"),
+            "abandoned".into(),
+            "/bin/cat",
+            &[],
+            80,
+            24,
+            None,
+        )
+        .expect("spawn");
+        manager.insert_surface(surface);
+        let host = PeerHost::new(manager);
+        let mut abandoned = false;
+        for _ in 0..50 {
+            // A zero timeout polls once and drops the future at its first wait.
+            match tokio::time::timeout(std::time::Duration::ZERO, host.park_for_handoff()).await {
+                Err(_) => abandoned = true,
+                Ok(_) => host.resume_after_handoff(),
+            }
+            assert!(!host.surface_admission.lock().unwrap().closed);
+            if abandoned {
+                return;
+            }
+        }
+        panic!("every handoff finished in one poll");
     }
 
     /// A watched pane whose shell exits while the daemon is being replaced

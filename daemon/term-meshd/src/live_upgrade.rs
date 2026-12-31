@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::peer::handoff::{self, DaemonHandoff};
-use crate::peer::layout::PeerHost;
-use crate::peer::surface::PtyManager;
+use crate::peer::handoff::{self, DaemonHandoff, ManagerHandoff};
+use crate::peer::layout::{PeerHost, ResumeOnDrop};
+use crate::peer::surface::{inherited_pipe, PtyManager};
 
 /// Path of the handoff file, set by the image that `exec`ed this one.
 const FILE_ENV: &str = "TERMMESH_DAEMON_HANDOFF";
@@ -208,7 +208,10 @@ pub fn take_inherited_env() {
         .filter_map(|fd| fd.parse().ok())
         .filter(|fd| *fd > 2)
         .collect();
-    set_inheritable(&fds, false);
+    for &fd in &fds {
+        // No logger runs yet; adoption checks every number again.
+        let _ = set_inheritable(fd, false);
+    }
     if let Some(path) = path.filter(|path| !path.is_empty()) {
         let _ = INHERITED.set(Mutex::new(Some(Inherited {
             path: PathBuf::from(path),
@@ -307,23 +310,6 @@ pub fn check_file(path: &Path) -> Result<String, String> {
     ))
 }
 
-fn set_inheritable(fds: &[i32], inheritable: bool) {
-    for fd in fds {
-        // Safety: fcntl on an integer; a closed fd fails harmlessly.
-        unsafe {
-            let flags = libc::fcntl(*fd, libc::F_GETFD, 0);
-            if flags >= 0 {
-                let flags = if inheritable {
-                    flags & !libc::FD_CLOEXEC
-                } else {
-                    flags | libc::FD_CLOEXEC
-                };
-                libc::fcntl(*fd, libc::F_SETFD, flags);
-            }
-        }
-    }
-}
-
 fn fd_call(mut call: impl FnMut() -> i32) -> std::io::Result<i32> {
     loop {
         let rc = call();
@@ -337,7 +323,7 @@ fn fd_call(mut call: impl FnMut() -> i32) -> std::io::Result<i32> {
     }
 }
 
-pub(crate) fn set_control_inheritable(fd: i32, inherit: bool) -> std::io::Result<()> {
+pub(crate) fn set_inheritable(fd: i32, inherit: bool) -> std::io::Result<()> {
     unsafe {
         let flags = fd_call(|| libc::fcntl(fd, libc::F_GETFD))?;
         let wanted = if inherit {
@@ -355,6 +341,43 @@ pub(crate) fn set_control_inheritable(fd: i32, inherit: bool) -> std::io::Result
         }
     }
     Ok(())
+}
+
+/// Whether every descriptor `manager` names is what the next image will take
+/// it for. That image closes or loses a surface whose number is wrong, so
+/// this is asked while this image can still carry on.
+fn check_handed_fds(manager: &ManagerHandoff) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    if let Some(fd) = manager
+        .fds()
+        .iter()
+        .find(|fd| **fd <= 2 || !seen.insert(**fd))
+    {
+        return Err(format!("handoff fd {fd} is reserved or named twice"));
+    }
+    for surface in &manager.surfaces {
+        // Safety: isatty on an integer; a closed number fails.
+        if unsafe { libc::isatty(surface.master_fd) } != 1 {
+            return Err(format!("handoff fd {} is not a PTY", surface.master_fd));
+        }
+    }
+    for agent in &manager.agents {
+        // Stdin is -1 once writing to the child failed and it was closed.
+        let stdin = (agent.stdin_fd >= 0).then_some(agent.stdin_fd);
+        for fd in [agent.stdout_fd, agent.stderr_fd].into_iter().chain(stdin) {
+            inherited_pipe(fd).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The handoff file of a replacement under way, removed however it ends.
+struct HandoffFile(PathBuf);
+
+impl Drop for HandoffFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn handoff_path() -> PathBuf {
@@ -606,46 +629,48 @@ pub async fn replace_image(
     parked_teams: impl Fn() -> Vec<(String, String)>,
     resume_agents: &[(String, String)],
 ) -> String {
+    // Two replacements would write and remove the same handoff file, and the
+    // image that `exec`s first would read what the other left there.
+    static REPLACING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_only) = REPLACING.try_lock() else {
+        return "another daemon replacement is in progress".into();
+    };
     let Some(host) = PeerHost::active_host() else {
         return "this daemon runs no peer server, so it has no surfaces to hand over".into();
     };
     if !binary.is_absolute() {
         return format!("{} is not an absolute path", binary.display());
     }
-    let file = handoff_path();
+    let handoff_file = HandoffFile(handoff_path());
+    let file = &handoff_file.0;
 
     let trial_started = std::time::Instant::now();
     let trial = match host.handoff_trial() {
         Ok(trial) => trial,
         Err(refusal) => return refusal.to_string(),
     };
-    if let Err(error) = write_private(&file, &handoff::encode(&trial)) {
+    if let Err(error) = write_private(file, &handoff::encode(&trial)) {
         return format!("handoff file {}: {error}", file.display());
     }
     drop(trial);
     let checked = match file_identity(&binary) {
         Ok(identity) => identity,
-        Err(error) => {
-            let _ = std::fs::remove_file(&file);
-            return error;
-        }
+        Err(error) => return error,
     };
-    let listener_supported = match check_with(&binary, &file).await {
+    let listener_supported = match check_with(&binary, file).await {
         Ok(s) => s,
-        Err(error) => {
-            let _ = std::fs::remove_file(&file);
-            return error;
-        }
+        Err(error) => return error,
     };
     let trial_took = trial_started.elapsed();
 
+    // A surface removed from here on keeps its PTY open, so the number in the
+    // handoff cannot come to name something else before the `exec`.
+    let _surfaces = host.pty.list();
     let handoff = match host.park_for_handoff().await {
         Ok(handoff) => handoff,
-        Err(refusal) => {
-            let _ = std::fs::remove_file(&file);
-            return refusal.to_string();
-        }
+        Err(refusal) => return refusal.to_string(),
     };
+    let _resume = ResumeOnDrop(&host);
     if let Some(hold) = e2e_handoff_hold(std::env::var_os(E2E_STATE_DIR_ENV).as_deref()) {
         tracing::warn!("E2E handoff hold: waiting {hold:?} with surface admission closed");
         tokio::time::sleep(hold).await;
@@ -654,7 +679,7 @@ pub async fn replace_image(
     let stopped_at = std::time::Instant::now();
     let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
         Some(blocker) => Err(blocker),
-        None => write_private(&file, &handoff::encode(&handoff))
+        None => write_private(file, &handoff::encode(&handoff))
             .map_err(|error| format!("handoff file {}: {error}", file.display())),
     };
     let error = match written {
@@ -705,13 +730,16 @@ pub async fn replace_image(
             ) {
                 extra.push(("PATH", path));
             }
-            set_inheritable(&fds, true);
             let error = (|| -> std::io::Result<std::io::Error> {
                 use std::os::fd::AsRawFd;
+                check_handed_fds(&handoff.manager).map_err(std::io::Error::other)?;
+                for &fd in &fds {
+                    set_inheritable(fd, true)?;
+                }
                 let _listener = if listener_supported {
                     let (fd, record) = crate::socket::copy_control_listener()?;
                     extra.push((crate::socket::CONTROL_ENV, record.into()));
-                    set_control_inheritable(fd.as_raw_fd(), true)?;
+                    set_inheritable(fd.as_raw_fd(), true)?;
                     Some(fd)
                 } else {
                     None
@@ -719,12 +747,14 @@ pub async fn replace_image(
                 Ok(exec(&binary, &extra))
             })()
             .unwrap_or_else(|e| e);
-            set_inheritable(&fds, false);
+            for &fd in &fds {
+                if let Err(error) = set_inheritable(fd, false) {
+                    tracing::error!(fd, %error, "a child process may inherit this descriptor");
+                }
+            }
             format!("exec {}: {error}", binary.display())
         }
     };
-    let _ = std::fs::remove_file(&file);
-    host.resume_after_handoff();
     tracing::error!("daemon replacement did not happen: {error}; carrying on unchanged");
     error
 }
@@ -854,6 +884,34 @@ mod tests {
         assert!(!confirms_this_format(longer.as_bytes()));
         assert!(!confirms_this_format(b""));
         assert!(!confirms_this_format(b"ok\n"));
+    }
+
+    #[test]
+    fn a_descriptor_the_next_image_could_not_use_is_found_before_the_exec() {
+        use std::os::fd::AsRawFd;
+        let (read, write) = std::io::pipe().unwrap();
+        let file = tempfile::tempfile().unwrap();
+        let agent = |stdin_fd, stdout_fd, stderr_fd| {
+            let mut manager = handoff::tests::sample().manager;
+            manager.surfaces.clear();
+            manager.agents.truncate(1);
+            let agent = &mut manager.agents[0];
+            (agent.stdin_fd, agent.stdout_fd, agent.stderr_fd) = (stdin_fd, stdout_fd, stderr_fd);
+            manager
+        };
+        let (read, write, file) = (read.as_raw_fd(), write.as_raw_fd(), file.as_raw_fd());
+        assert_eq!(check_handed_fds(&agent(-1, read, write)), Ok(()));
+        assert!(check_handed_fds(&agent(-1, read, read)).is_err());
+        assert!(check_handed_fds(&agent(-1, read, 2)).is_err());
+        assert!(check_handed_fds(&agent(-1, read, file)).is_err());
+        assert!(check_handed_fds(&agent(-1, read, -1)).is_err());
+        assert!(check_handed_fds(&agent(-1, read, i32::MAX)).is_err());
+
+        let mut shell = handoff::tests::sample().manager;
+        shell.agents.clear();
+        shell.surfaces.truncate(1);
+        shell.surfaces[0].master_fd = read;
+        assert!(check_handed_fds(&shell).unwrap_err().contains("not a PTY"));
     }
 
     #[test]

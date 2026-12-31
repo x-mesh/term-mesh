@@ -980,6 +980,83 @@ fn a_handoff_that_cannot_be_written_leaves_the_shell_running() {
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
 }
 
+/// Two replacements share one handoff file, so the second is refused while
+/// the first runs, and the first still carries the shell over.
+#[test]
+fn a_second_replacement_is_refused_while_the_first_runs() {
+    let undisturbed = Host::start(&[]);
+    let host = Host::start(&[]);
+    host.wait_for_output(30_000);
+    let image_started = host.status()["image_started_at_ms"].clone();
+    let checking = host.root.join("checking");
+    let release = host.root.join("release");
+    let slow = host.root.join("slow-term-meshd");
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = --check-handoff ]; then\n\
+             touch '{}'\n\
+             while [ ! -e '{}' ]; do sleep 0.05; done\n\
+             fi\n\
+             exec '{OWN_BINARY}' \"$@\"\n",
+            checking.display(),
+            release.display()
+        ),
+    )
+    .expect("write wrapper");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| host.replace_with(slow.to_str().expect("utf-8 path")));
+        host.wait("the first check", || checking.exists());
+        let second = host.replace_with("/usr/bin/false");
+        std::fs::write(&release, b"").expect("release the first check");
+        let second = second.expect("the daemon answers");
+        assert_eq!(
+            second["error"]["message"], "another daemon replacement is in progress",
+            "{second}"
+        );
+        assert_eq!(first.join().expect("first request"), None);
+    });
+    host.wait("the new image", || {
+        host.call("daemon.status", json!({}))
+            .is_some_and(|reply| reply["result"]["image_started_at_ms"] != image_started)
+    });
+    assert_eq!(host.status()["adopted_surfaces"], 1);
+    assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
+}
+
+/// A handoff file holds terminal contents. One that could be written only in
+/// part, as on a full disk, is removed when the replacement is given up.
+#[test]
+fn a_partly_written_handoff_is_not_left_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().expect("bin");
+    let limited = bin.path().join("limited-term-meshd");
+    std::fs::write(
+        &limited,
+        // Past the limit a write fails with EFBIG, because SIGXFSZ is ignored.
+        format!("#!/bin/sh\ntrap '' XFSZ\nulimit -S -f 64\nexec '{OWN_BINARY}' \"$@\"\n"),
+    )
+    .expect("write wrapper");
+    std::fs::set_permissions(&limited, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let host = Host::start_binary(&limited, &[]);
+    host.wait_for_output(60_000);
+
+    let reply = host.replace_with(OWN_BINARY).expect("the daemon answers");
+    let message = reply["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("handoff file "), "{reply}");
+    let left: Vec<_> = std::fs::read_dir(host.root.join("peer-state"))
+        .expect("state directory")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("daemon-handoff-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// A headless agent in a turn keeps the daemon from being replaced. One
 /// between turns does not: the replacement parks it and the new image
 /// resumes it. An agent the user parked stays parked in the new image, which

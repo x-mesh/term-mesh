@@ -1502,7 +1502,7 @@ fn inherited_listener(record: &str, path: &Path) -> std::io::Result<InheritedLis
     // initialization. Owned from here, so that every error below closes it: a
     // listener left open keeps the path live, and a fresh bind would refuse it.
     let listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
-    crate::live_upgrade::set_control_inheritable(fd, false)?;
+    crate::live_upgrade::set_inheritable(fd, false)?;
     let mut number = || {
         fields
             .next()
