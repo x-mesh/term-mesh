@@ -43,6 +43,20 @@ impl Host {
 
     /// `start` with another copy of the daemon binary.
     fn start_binary(binary: &Path, extra_env: &[(&str, &str)]) -> Self {
+        Self::start_logging(binary, extra_env, |root| {
+            let journal = std::fs::File::create(root.join("daemon.log")).expect("daemon log");
+            let errors = journal.try_clone().expect("daemon log handle");
+            (journal.into(), errors.into())
+        })
+    }
+
+    /// `start_binary` with the stdout and stderr that `log` makes for the
+    /// daemon's home.
+    fn start_logging(
+        binary: &Path,
+        extra_env: &[(&str, &str)],
+        log: impl FnOnce(&Path) -> (Stdio, Stdio),
+    ) -> Self {
         let home = tempfile::tempdir().expect("temp home");
         let root = home.path().to_path_buf();
         let script = root.join("emit.sh");
@@ -61,8 +75,7 @@ impl Host {
             ),
         )
         .expect("write script");
-        let journal = std::fs::File::create(root.join("daemon.log")).expect("daemon log");
-        let journal_errors = journal.try_clone().expect("daemon log handle");
+        let (stdout, stderr) = log(&root);
         let mut command = Command::new(binary);
         command
             .env_clear()
@@ -79,8 +92,8 @@ impl Host {
             .env("TERM_MESH_HTTP_DISABLED", "1")
             .env("RUST_LOG", "term_meshd=info")
             .stdin(Stdio::null())
-            .stdout(Stdio::from(journal))
-            .stderr(Stdio::from(journal_errors));
+            .stdout(stdout)
+            .stderr(stderr);
         for (name, value) in extra_env {
             command.env(name, value);
         }
@@ -436,6 +449,39 @@ fn a_daemon_given_an_unusable_control_listener_binds_its_own() {
             host.journal()
         );
     }
+}
+
+/// A pipe nobody reads fails every write, as a log on a full disk does. The
+/// app sends stdout and stderr to one log file, so both fail together.
+fn unwritable_log(_root: &Path) -> (Stdio, Stdio) {
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let errors = writer.try_clone().expect("pipe handle");
+    (writer.into(), errors.into())
+}
+
+#[test]
+fn a_daemon_that_cannot_write_its_log_keeps_its_shell_through_a_replacement() {
+    let host = Host::start_logging(Path::new(OWN_BINARY), &[], unwritable_log);
+    let before = host.wait_for_output(1);
+
+    let refused = host.replace_with("/nonexistent/term-meshd").expect("reply");
+    assert!(refused["error"].is_object(), "{refused}");
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+
+    let after = host.finished();
+    assert_eq!(after["pid"], before["pid"]);
+    assert_eq!(host.status()["adopted_surfaces"], 1);
+}
+
+#[test]
+fn a_new_image_that_can_neither_log_nor_inherit_its_listener_keeps_the_shell() {
+    let host = Host::start_logging(
+        Path::new(OWN_BINARY),
+        &[("TERMMESH_REPLACEMENT_CONTROL_FD", "unusable")],
+        unwritable_log,
+    );
+    assert_eq!(host.finished()["live"], true);
 }
 
 /// A child the old image was starting can hold a copy of the peer socket's
