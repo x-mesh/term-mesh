@@ -48,7 +48,7 @@ def shell_pids(owner_socket, ids):
         with PeerClient(owner_socket) as conn:
             conn.handshake()
             conn.attach_surface(sid)
-            keys = f"echo PROBE_{nonce}=$!".encode() + bytes([13])
+            keys = f"printf 'PROBE_{nonce}=%s!' $$".encode() + bytes([13])
             conn._send(input=pb.Input(surface_id=sid, keys=keys))
             output = bytearray()
             deadline = time.monotonic() + 10
