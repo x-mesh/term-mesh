@@ -16368,6 +16368,25 @@ final class RelayLeafPredicateTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testUnmountedDaemonPaneCanBeListedWithoutOpeningTheWorkspace() {
+        let id = UUID()
+        let panel = TerminalPanel(workspaceId: id, surface: TerminalSurface(
+            tabId: id, context: GHOSTTY_SURFACE_CONTEXT_SPLIT, configTemplate: nil
+        ))
+        XCTAssertNil(panel.surface.surface)
+        func grid(owner: Data?, relay: Bool = false) -> (cols: UInt32, rows: UInt32)? {
+            GhosttyPaneSurfaceProvider.layoutGridSize(of: panel, isRelayLeaf: relay, sessionOwnerSurfaceID: owner)
+        }
+        XCTAssertNil(grid(owner: nil))
+        XCTAssertEqual(grid(owner: sessionOwnerSurface())?.cols, 0)
+        panel.lastLayoutGridSize = (120, 42)
+        XCTAssertEqual(grid(owner: sessionOwnerSurface())?.rows, 42)
+        XCTAssertEqual(grid(owner: nil, relay: true)?.cols, 120)
+        XCTAssertNil(grid(owner: sessionOwnerSurface(daemonNoLongerOffersSurface: true)))
+        XCTAssertNil(panel.surface.surface)
+    }
+
     func testALiveDaemonPaneIsListedUnderItsDaemonSurface() {
         XCTAssertEqual(sessionOwnerSurface(), Data([0x2A, 0x2B]))
         XCTAssertNil(sessionOwnerSurface(advertised: false))
