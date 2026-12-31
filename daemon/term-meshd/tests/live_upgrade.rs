@@ -417,6 +417,31 @@ fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
     assert_eq!(left, [""; 0], "the handoff file is removed once read");
 }
 
+/// A child the old image was starting can hold a copy of the peer socket's
+/// lock for a moment after the new image runs. That is not another daemon, and
+/// the new image already owns the shells.
+#[test]
+fn a_peer_socket_lock_held_for_a_moment_does_not_cost_the_shell() {
+    use std::os::fd::AsRawFd;
+    let host = Host::start(&[]);
+    let before = host.wait_for_output(1);
+    let lock = std::fs::File::open(host.root.join("tm-peer.sock.lock")).expect("peer lock");
+    // Granted when the old image closes its copy, ahead of the new image.
+    let holder = std::thread::spawn(move || {
+        let taken = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+        assert_eq!(taken, 0, "{}", std::io::Error::last_os_error());
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    std::thread::sleep(Duration::from_millis(100));
+
+    replace_in_place(&host);
+    holder.join().expect("the lock was released to this test");
+    host.wait("the shell", || host.surface().is_some());
+    let after = host.surface().expect("probe");
+    assert_eq!(after["pid"], before["pid"], "{}", host.journal());
+    assert_eq!(after["live"], true);
+}
+
 #[test]
 fn a_second_replacement_carries_on_from_the_first() {
     let undisturbed = Host::start(&[]);

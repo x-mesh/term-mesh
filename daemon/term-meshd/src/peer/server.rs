@@ -91,7 +91,7 @@ pub async fn serve(
     // Read the machine key now, so the first `host.machine-key.v1` handshake
     // finds it cached instead of answering without it.
     super::mesh_host_proof::warm_machine_key();
-    let socket_owner = match prepare_socket_owner(&path) {
+    let socket_owner = match prepare_socket_owner(&path).await {
         Ok(owner) => owner,
         Err(error) => {
             if let Some(handoff) = handoff {
@@ -194,7 +194,7 @@ pub async fn serve_with_manager(
     shutdown_rx: watch::Receiver<bool>,
     manager: Arc<PtyManager>,
 ) -> anyhow::Result<()> {
-    let socket_owner = prepare_socket_owner(&path)?;
+    let socket_owner = prepare_socket_owner(&path).await?;
     // The host owns the layout tree the manager's surfaces are arranged
     // in; connections share it so WorkspaceControl mutations made over
     // one connection are visible (and pushable) to all of them.
@@ -211,7 +211,7 @@ async fn serve_with_host(
     shutdown_rx: watch::Receiver<bool>,
     host: Arc<PeerHost>,
 ) -> anyhow::Result<()> {
-    let socket_owner = prepare_socket_owner(&path)?;
+    let socket_owner = prepare_socket_owner(&path).await?;
     serve_with_prepared_host(path, shutdown_rx, host, socket_owner, None).await
 }
 
@@ -373,14 +373,59 @@ async fn serve_with_prepared_host(
     Ok(())
 }
 
-fn prepare_socket_owner(path: &Path) -> anyhow::Result<PreparedPeerSocket> {
+/// How long the peer socket may look owned before that is believed.
+const SOCKET_RELEASE_LIMIT: Duration = Duration::from_secs(3);
+const SOCKET_RELEASE_RETRY: Duration = Duration::from_millis(20);
+
+/// Someone holds the peer socket or its lock. Unlike every other error here,
+/// waiting can clear it.
+#[derive(Debug)]
+struct SocketHeld(String);
+
+impl std::fmt::Display for SocketHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SocketHeld {}
+
+/// Takes the lock and clears the pathname a previous daemon left.
+///
+/// A child that a previous image of this daemon forked keeps copies of the
+/// lock and of the listener until its own exec. A replaced daemon that took
+/// them for another daemon's would exit, and its shells with it.
+async fn claim_socket(path: &Path, limit: Duration) -> anyhow::Result<File> {
+    let started = tokio::time::Instant::now();
+    loop {
+        let claimed = acquire_socket_owner_lock(path)
+            .and_then(|lock| remove_stale_socket_only(path).map(|()| lock));
+        match claimed {
+            Err(error) if error.is::<SocketHeld>() && started.elapsed() < limit => {
+                tokio::time::sleep(SOCKET_RELEASE_RETRY).await;
+            }
+            Ok(lock) => {
+                let waited = started.elapsed();
+                if waited >= SOCKET_RELEASE_RETRY {
+                    tracing::warn!(
+                        "peer socket {} was released after {waited:?}",
+                        path.display()
+                    );
+                }
+                return Ok(lock);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn prepare_socket_owner(path: &Path) -> anyhow::Result<PreparedPeerSocket> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             harden_parent_directory(parent)?;
         }
     }
-    let socket_lock = acquire_socket_owner_lock(path)?;
-    remove_stale_socket_only(path)?;
+    let socket_lock = claim_socket(path, SOCKET_RELEASE_LIMIT).await?;
     let listener = bind_with_tight_umask(path)?;
     harden_socket_permissions(path);
     let path_identity = socket_path_identity(path);
@@ -418,11 +463,15 @@ fn acquire_socket_owner_lock(path: &Path) -> anyhow::Result<File> {
     file.set_permissions(permissions)?;
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if rc != 0 {
-        anyhow::bail!(
-            "peer socket {} is already owned by another daemon ({})",
-            path.display(),
-            std::io::Error::last_os_error()
+        let error = std::io::Error::last_os_error();
+        let message = format!(
+            "peer socket {} is already owned by another daemon ({error})",
+            path.display()
         );
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            return Err(SocketHeld(message).into());
+        }
+        anyhow::bail!(message);
     }
     Ok(file)
 }
@@ -443,7 +492,11 @@ fn remove_stale_socket_only(path: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     match std::os::unix::net::UnixStream::connect(path) {
-        Ok(_) => anyhow::bail!("peer socket {} already has a live listener", path.display()),
+        Ok(_) => Err(SocketHeld(format!(
+            "peer socket {} already has a live listener",
+            path.display()
+        ))
+        .into()),
         Err(error) if socket_error_allows_replacement(&error) => {
             ensure_socket_inode(path)?;
             std::fs::remove_file(path)?;
@@ -753,6 +806,34 @@ mod integration_tests {
                 kind
             )));
         }
+    }
+
+    #[tokio::test]
+    async fn a_listener_released_in_time_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tm-peer.sock");
+        let held = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(held);
+        });
+        let _lock = claim_socket(&path, Duration::from_secs(10)).await.unwrap();
+        assert!(release.is_finished());
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_socket_another_daemon_keeps_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tm-peer.sock");
+        let limit = Duration::from_millis(100);
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let error = claim_socket(&path, limit).await.unwrap_err();
+        assert!(error.to_string().contains("live listener"), "{error}");
+        let _lock = acquire_socket_owner_lock(&path).unwrap();
+        let error = claim_socket(&path, limit).await.unwrap_err();
+        assert!(error.to_string().contains("already owned"), "{error}");
+        std::os::unix::net::UnixStream::connect(&path).unwrap();
     }
 
     #[test]
