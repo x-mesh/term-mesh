@@ -298,7 +298,7 @@ pub fn check_file(path: &Path) -> Result<String, String> {
     crate::peer::surface::init_screen_engine_from_env()?;
     PtyManager::check_handoff(&handoff.manager)?;
     Ok(format!(
-        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s)",
+        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) control-listener-v1",
         handoff::CHECK_OK,
         version,
         handoff.manager.surfaces.len(),
@@ -322,6 +322,39 @@ fn set_inheritable(fds: &[i32], inheritable: bool) {
             }
         }
     }
+}
+
+fn fd_call(mut call: impl FnMut() -> i32) -> std::io::Result<i32> {
+    loop {
+        let rc = call();
+        if rc >= 0 {
+            return Ok(rc);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+pub(crate) fn set_control_inheritable(fd: i32, inherit: bool) -> std::io::Result<()> {
+    unsafe {
+        let flags = fd_call(|| libc::fcntl(fd, libc::F_GETFD))?;
+        let wanted = if inherit {
+            flags & !libc::FD_CLOEXEC
+        } else {
+            flags | libc::FD_CLOEXEC
+        };
+        if flags != wanted {
+            fd_call(|| libc::fcntl(fd, libc::F_SETFD, wanted))?;
+        }
+        if fd_call(|| libc::fcntl(fd, libc::F_GETFD))? != wanted {
+            return Err(std::io::Error::other(
+                "descriptor flags changed during handoff",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn handoff_path() -> PathBuf {
@@ -383,7 +416,7 @@ fn changed_since_check(binary: &Path, checked: &FileIdentity) -> Option<String> 
     }
 }
 
-async fn check_with(binary: &Path, file: &Path) -> Result<(), String> {
+async fn check_with(binary: &Path, file: &Path) -> Result<bool, String> {
     let mut command = tokio::process::Command::new(binary);
     command
         .arg("--check-handoff")
@@ -395,7 +428,9 @@ async fn check_with(binary: &Path, file: &Path) -> Result<(), String> {
         .map_err(|_| format!("{} did not answer --check-handoff", binary.display()))?
         .map_err(|error| format!("{}: {error}", binary.display()))?;
     if output.status.success() && confirms_this_format(&output.stdout) {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|l| confirms_this_format(l.as_bytes()) && l.ends_with(" control-listener-v1")));
     }
     let said = if output.status.success() {
         "it did not confirm the handoff format".into()
@@ -595,10 +630,13 @@ pub async fn replace_image(
             return error;
         }
     };
-    if let Err(error) = check_with(&binary, &file).await {
-        let _ = std::fs::remove_file(&file);
-        return error;
-    }
+    let listener_supported = match check_with(&binary, &file).await {
+        Ok(s) => s,
+        Err(error) => {
+            let _ = std::fs::remove_file(&file);
+            return error;
+        }
+    };
     let trial_took = trial_started.elapsed();
 
     let handoff = match host.park_for_handoff().await {
@@ -668,7 +706,19 @@ pub async fn replace_image(
                 extra.push(("PATH", path));
             }
             set_inheritable(&fds, true);
-            let error = exec(&binary, &extra);
+            let error = (|| -> std::io::Result<std::io::Error> {
+                use std::os::fd::AsRawFd;
+                let _listener = if listener_supported {
+                    let (fd, record) = crate::socket::copy_control_listener()?;
+                    extra.push((crate::socket::CONTROL_ENV, record.into()));
+                    set_control_inheritable(fd.as_raw_fd(), true)?;
+                    Some(fd)
+                } else {
+                    None
+                };
+                Ok(exec(&binary, &extra))
+            })()
+            .unwrap_or_else(|e| e);
             set_inheritable(&fds, false);
             format!("exec {}: {error}", binary.display())
         }
