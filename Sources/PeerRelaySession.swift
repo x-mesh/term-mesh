@@ -77,8 +77,8 @@ final class PeerRelayCurrentSessionSlot: @unchecked Sendable {
     /// or none came by `deadlineNs`.
     func successor(of failed: PeerSession, by deadlineNs: UInt64) async -> PeerSession? {
         while let current = snapshot() {
-            if current !== failed { return current }
             guard DispatchTime.now().uptimeNanoseconds < deadlineNs else { return nil }
+            if current !== failed { return current }
             do { try await Task.sleep(nanoseconds: 10_000_000) } catch { return nil }
         }
         return nil

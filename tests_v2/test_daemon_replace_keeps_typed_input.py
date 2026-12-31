@@ -74,6 +74,8 @@ def main() -> int:
                 time.sleep(0.02)
             wait_for(lambda: dcall("daemon.status").get("adopted_surfaces") is not None, 30,
                      f"the new image ({outcome!r})")
+            if image_path(daemon_pid) != str(new_image):
+                fail(f"the daemon was not replaced: {image_path(daemon_pid)!r} ({outcome!r})")
 
             want = [f"L{n}" for n in range(sent)]
             try:

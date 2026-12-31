@@ -225,8 +225,12 @@ pub(super) fn drain(manager: &Arc<PtyManager>, carried_on: HashSet<Vec<u8>>) {
         return;
     }
     tracing::info!(
-        "reading the last input of {} viewer connection(s) of the previous image",
-        inherited.len()
+        "reading the last input of {} viewer connection(s) of the previous image, which had read {} bytes of it",
+        inherited.len(),
+        inherited
+            .iter()
+            .map(|(held, _)| held.unread.len())
+            .sum::<usize>()
     );
     for (mut held, _) in inherited {
         held.surfaces

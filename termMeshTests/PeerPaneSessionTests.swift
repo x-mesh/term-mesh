@@ -197,15 +197,35 @@ final class PeerRelayInputSenderTests: XCTestCase {
         XCTAssertEqual(sent, ["b"])
     }
 
+    func test_inputOlderThanTheLimitIsNotSentToAReplacementAlreadyThere() async {
+        let dead = session(on: Wire(error: UnixSocketTransportError.closed))
+        let wire = Wire()
+        let slot = PeerRelayCurrentSessionSlot(dead)
+        slot.replace(session(on: wire))
+        var sender = sender(slot, holdMs: 50)
+        do {
+            try await sender.send(Data("a".utf8), readAtNs: now - 60_000_000, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        let sent = await wire.sent
+        XCTAssertEqual(sent, [])
+    }
+
     func test_aPaneThatEndsOrSharesItsSessionDoesNotHoldInput() async {
         let dead = session(on: Wire(error: UnixSocketTransportError.closed))
         let slot = PeerRelayCurrentSessionSlot(dead)
         var shared = sender(slot, reconnects: false)
         var owned = sender(slot)
         let started = now
-        try? await shared.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+        do {
+            try await shared.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
         slot.clear()
-        try? await owned.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+        do {
+            try await owned.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
         XCTAssertLessThan(now - started, 1_000_000_000)
     }
 }

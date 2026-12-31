@@ -497,8 +497,14 @@ fn a_viewer_s_last_input_crosses_a_replacement() {
 
     assert_eq!(host.replace_with(OWN_BINARY), None);
     host.wait("the new image", || {
-        host.journal().contains("carrying on from the previous")
+        host.journal()
+            .contains("reading the last input of 1 viewer")
     });
+    assert!(
+        host.journal().contains("which had read 9 bytes of it"),
+        "the old image read the half frame: {}",
+        host.journal()
+    );
     viewer
         .stream
         .write_all(&split[9..])
