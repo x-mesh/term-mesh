@@ -1,4 +1,4 @@
-//! Where the time of one burst of output goes, for one debug line when the
+//! Where the time of one burst of output goes, for one debug line when a slow
 //! burst ends.
 //!
 //! The PTY reader, each attach relay and each connection writer keep one of
@@ -7,6 +7,10 @@
 //! single step, so a slow relay can be told apart: a reader that waits on the
 //! PTY, a relay that waits on its writer, or a writer that waits on the
 //! socket.
+//!
+//! Only slow bursts are logged: a line for every burst filled the 50 MB log
+//! in under an hour and pushed everything else out of it. To log them all, set
+//! `RUST_LOG=term_meshd::peer::burst_timing=trace`.
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -14,12 +18,21 @@ use std::time::{Duration, Instant};
 /// How long output must stop before a burst counts as ended.
 pub(crate) const BURST_IDLE: Duration = Duration::from_millis(200);
 
+/// A burst is slow when one step took this long. Waiting for the next event
+/// is not a step.
+const SLOW_STEP: Duration = Duration::from_millis(10);
+
+/// A burst is also slow when its steps add up to this, however short each is.
+const SLOW_TOTAL: Duration = Duration::from_millis(100);
+
 pub(crate) struct BurstTiming<const N: usize> {
     stages: [&'static str; N],
     spent: [Duration; N],
     longest: [Duration; N],
     waited: [Duration; N],
     longest_wait: [Duration; N],
+    worked: Duration,
+    longest_step: Duration,
     started: Option<Instant>,
     last: Option<Instant>,
     events: u64,
@@ -35,6 +48,8 @@ impl<const N: usize> BurstTiming<N> {
             longest: [Duration::ZERO; N],
             waited: [Duration::ZERO; N],
             longest_wait: [Duration::ZERO; N],
+            worked: Duration::ZERO,
+            longest_step: Duration::ZERO,
             started: None,
             last: None,
             events: 0,
@@ -47,6 +62,8 @@ impl<const N: usize> BurstTiming<N> {
     pub(crate) fn add(&mut self, stage: usize, took: Duration) {
         self.spent[stage] += took;
         self.longest[stage] = self.longest[stage].max(took);
+        self.worked += took;
+        self.longest_step = self.longest_step.max(took);
     }
 
     /// Time spent waiting for the next event. It counts once that event
@@ -97,15 +114,24 @@ impl<const N: usize> BurstTiming<N> {
         self.last.map(|last| last + BURST_IDLE)
     }
 
-    /// The line for a burst that has ended by `now`, which starts the next
-    /// one. `None` while the burst runs or when there was none.
+    /// The line for a slow burst that has ended by `now`. An ended burst makes
+    /// room for the next one whether or not it was slow. `None` while the
+    /// burst runs, when there was none, or when it was fast.
     pub(crate) fn take_ended(&mut self, now: Instant) -> Option<String> {
+        self.take_ended_if(now, tracing::enabled!(tracing::Level::TRACE))
+    }
+
+    fn take_ended_if(&mut self, now: Instant, include_fast: bool) -> Option<String> {
         if self.ends_at()? > now {
             return None;
         }
-        let line = self.summary();
+        let line = (include_fast || self.is_slow()).then(|| self.summary());
         *self = Self::new(self.stages);
-        Some(line)
+        line
+    }
+
+    fn is_slow(&self) -> bool {
+        self.longest_step >= SLOW_STEP || self.worked >= SLOW_TOTAL || self.dropped > 0
     }
 
     fn summary(&self) -> String {
@@ -142,7 +168,11 @@ mod tests {
     fn a_burst_sums_each_stage_and_ends_after_the_idle_time() {
         let mut timing = BurstTiming::new(["wait", "write"]);
         let t0 = Instant::now();
-        assert_eq!(timing.take_ended(t0 + BURST_IDLE * 10), None, "no burst");
+        assert_eq!(
+            timing.take_ended_if(t0 + BURST_IDLE * 10, true),
+            None,
+            "no burst"
+        );
 
         timing.add_wait(0, Duration::from_secs(5));
         timing.add(1, Duration::from_micros(100));
@@ -161,12 +191,12 @@ mod tests {
         let last = t0 + Duration::from_millis(4);
         assert_eq!(timing.ends_at(), Some(last + BURST_IDLE));
         assert_eq!(
-            timing.take_ended(last + BURST_IDLE / 2),
+            timing.take_ended_if(last + BURST_IDLE / 2, true),
             None,
             "still running"
         );
         assert_eq!(
-            timing.take_ended(last + BURST_IDLE).as_deref(),
+            timing.take_ended_if(last + BURST_IDLE, true).as_deref(),
             Some(
                 "events=2 bytes=15 span_us=4000 wait_us=300 wait_max_us=200 \
                  write_us=800 write_max_us=700 dropped=2"
@@ -199,7 +229,9 @@ mod tests {
         timing.add(1, Duration::from_micros(200));
         timing.event(1, t0, t0 + Duration::from_micros(500));
 
-        let line = timing.take_ended(t0 + BURST_IDLE * 2).expect("burst");
+        let line = timing
+            .take_ended_if(t0 + BURST_IDLE * 2, true)
+            .expect("burst");
         assert_eq!(stage_sum_and_span(&line), (500, 500), "{line}");
     }
 
@@ -222,10 +254,59 @@ mod tests {
         timing.add_between(2, at(1_900), at(2_000));
         timing.add_wait(0, Duration::from_millis(100));
 
-        let line = timing.take_ended(at(2_000) + BURST_IDLE).expect("burst");
+        let line = timing
+            .take_ended_if(at(2_000) + BURST_IDLE, true)
+            .expect("burst");
         let (sum, span) = stage_sum_and_span(&line);
         assert_eq!(span, 1_000, "{line}");
         assert!(sum <= span, "stage totals {sum} exceed span {span}: {line}");
         assert_eq!(sum, 700, "{line}");
+    }
+
+    fn burst_of(steps: &[Duration]) -> BurstTiming<2> {
+        let mut timing = BurstTiming::new(["wait", "write"]);
+        let mut now = Instant::now();
+        for took in steps {
+            timing.add(1, *took);
+            timing.event(1, now, now + *took);
+            now += *took;
+        }
+        timing
+    }
+
+    fn logged(mut timing: BurstTiming<2>) -> bool {
+        let end = timing.ends_at().expect("burst");
+        let line = timing.take_ended_if(end, false);
+        assert_eq!(timing.ends_at(), None, "the next burst starts empty");
+        line.is_some()
+    }
+
+    #[test]
+    fn only_a_slow_burst_is_logged() {
+        let just_under = SLOW_STEP - Duration::from_micros(1);
+        assert!(!logged(burst_of(&[just_under])));
+        assert!(logged(burst_of(&[SLOW_STEP])), "one slow step");
+        assert!(!logged(burst_of(&[just_under; 10])));
+        assert!(logged(burst_of(&[just_under; 11])), "many short steps");
+    }
+
+    #[test]
+    fn a_burst_that_lost_output_is_logged() {
+        let mut timing = burst_of(&[Duration::from_micros(5)]);
+        timing.dropped(1);
+        assert!(logged(timing));
+    }
+
+    #[test]
+    fn waiting_for_output_does_not_make_a_burst_slow() {
+        let mut timing = burst_of(&[Duration::from_micros(5)]);
+        for _ in 0..10 {
+            let last = timing.last.expect("burst");
+            timing.add_wait(0, BURST_IDLE / 2);
+            timing.add(1, Duration::from_micros(5));
+            let began = last + BURST_IDLE / 2;
+            timing.event(1, began, began + Duration::from_micros(5));
+        }
+        assert!(!logged(timing));
     }
 }
