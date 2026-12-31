@@ -1437,8 +1437,7 @@ fn remove_owned_socket(path: &Path, owner: SocketIdentity) -> std::io::Result<bo
 
 static CONTROL: std::sync::OnceLock<(std::sync::Weak<UnixListener>, u64, u64)> =
     std::sync::OnceLock::new();
-static INHERITED_CONTROL: std::sync::Mutex<Option<(std::os::unix::net::UnixListener, u64, u64)>> =
-    std::sync::Mutex::new(None);
+static INHERITED_CONTROL: std::sync::Mutex<Option<InheritedListener>> = std::sync::Mutex::new(None);
 pub(crate) const CONTROL_ENV: &str = "TERMMESH_REPLACEMENT_CONTROL_FD";
 
 pub(crate) fn copy_control_listener() -> std::io::Result<(OwnedFd, String)> {
@@ -1458,28 +1457,30 @@ pub(crate) fn copy_control_listener() -> std::io::Result<(OwnedFd, String)> {
     Ok((fd, record))
 }
 
+type InheritedListener = (std::os::unix::net::UnixListener, u64, u64);
+
+/// Takes over the control listener a previous image of this daemon passed on.
+/// An error leaves nothing inherited, and `serve` binds the path afresh: this
+/// process already owns the previous image's shells, so it must not exit.
 pub(crate) fn take_control_listener() -> std::io::Result<()> {
     let Some(raw) = std::env::var_os(CONTROL_ENV) else {
         return Ok(());
     };
     std::env::remove_var(CONTROL_ENV);
-    let mut fields = raw.to_str().unwrap_or("").split(':');
+    let inherited = inherited_listener(raw.to_str().unwrap_or(""), &default_socket_path())?;
+    *INHERITED_CONTROL
+        .lock()
+        .map_err(|_| std::io::Error::other("control listener lock poisoned"))? = Some(inherited);
+    Ok(())
+}
+
+fn inherited_listener(record: &str, path: &Path) -> std::io::Result<InheritedListener> {
+    let mut fields = record.split(':');
     let fd = fields
         .next()
         .and_then(|v| v.parse::<i32>().ok())
         .filter(|fd| *fd > 2)
         .ok_or_else(|| std::io::Error::other("invalid control listener fd"))?;
-    let mut number = || {
-        fields
-            .next()
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or_else(|| std::io::Error::other("invalid control socket identity"))
-    };
-    let (dev, ino) = (number()?, number()?);
-    if fields.next().is_some() {
-        return Err(std::io::Error::other("unexpected control socket field"));
-    }
-    crate::live_upgrade::set_control_inheritable(fd, false)?;
     // Darwin returns ENOPROTOOPT for SO_ACCEPTCONN on AF_UNIX. The sender
     // duplicates an actual UnixListener; check its type and bound pathname.
     let mut kind: libc::c_int = 0;
@@ -1497,16 +1498,75 @@ pub(crate) fn take_control_listener() -> std::io::Result<()> {
     {
         return Err(std::io::Error::other("expected listening socket"));
     }
-    // The previous image passed a dedicated duplicate, before runtime initialization.
+    // The previous image passed a dedicated duplicate, before runtime
+    // initialization. Owned from here, so that every error below closes it: a
+    // listener left open keeps the path live, and a fresh bind would refuse it.
     let listener = unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) };
-    if listener.local_addr()?.as_pathname() != Some(default_socket_path().as_path()) {
+    crate::live_upgrade::set_control_inheritable(fd, false)?;
+    let mut number = || {
+        fields
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| std::io::Error::other("invalid control socket identity"))
+    };
+    let (dev, ino) = (number()?, number()?);
+    if fields.next().is_some() {
+        return Err(std::io::Error::other("unexpected control socket field"));
+    }
+    if listener.local_addr()?.as_pathname() != Some(path) {
         return Err(std::io::Error::other("control listener path mismatch"));
     }
-    *INHERITED_CONTROL
-        .lock()
-        .map_err(|_| std::io::Error::other("control listener lock poisoned"))? =
-        Some((listener, dev, ino));
-    Ok(())
+    Ok((listener, dev, ino))
+}
+
+fn resume_listener(
+    path: &Path,
+    (listener, dev, ino): InheritedListener,
+) -> std::io::Result<(UnixListener, SocketIdentity)> {
+    let owner = socket_identity(path)?;
+    if (owner.device, owner.inode) != (dev, ino) {
+        return Err(std::io::Error::other("inherited control pathname changed"));
+    }
+    Ok((UnixListener::from_std(listener)?, owner))
+}
+
+/// The control listener, its pathname identity, and whether it was inherited.
+fn open_control_listener(
+    path: &Path,
+    inherited: Option<InheritedListener>,
+) -> std::io::Result<(UnixListener, SocketIdentity, bool)> {
+    if let Some(inherited) = inherited {
+        match resume_listener(path, inherited) {
+            Ok((listener, owner)) => return Ok((listener, owner, true)),
+            Err(error) => {
+                tracing::warn!("control listener not inherited, binding afresh: {error}");
+            }
+        }
+    }
+    clear_stale_socket_entry(path)?;
+    Ok((bind_with_tight_umask(path)?, socket_identity(path)?, false))
+}
+
+/// How long an inherited listener waits for the peer server. Past it the
+/// control socket answers anyway, so a stuck peer start can be diagnosed.
+const PEER_READY_LIMIT: Duration = Duration::from_secs(5);
+
+/// Holds an inherited listener back until the adopted shells are registered.
+/// Its pathname stays connectable across the replacement, so a client gets
+/// here sooner than after a fresh bind and would be told there are no shells.
+/// Connections made meanwhile wait in the accept queue.
+async fn wait_for_peer(
+    mut ready: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
+    limit: Duration,
+) {
+    tokio::select! {
+        _ = ready.wait_for(|ready| *ready) => {}
+        _ = shutdown.wait_for(|stop| *stop) => {}
+        _ = tokio::time::sleep(limit) => {
+            tracing::warn!("peer server not ready after {limit:?}; serving the control socket");
+        }
+    }
 }
 
 pub async fn serve(
@@ -1532,21 +1592,14 @@ pub async fn serve(
     runtime_owner: Arc<crate::RuntimeOwner>,
     mut shutdown_rx: watch::Receiver<bool>,
     started: watch::Sender<bool>,
+    // `None` when this daemon runs no peer server.
+    peer_ready: Option<watch::Receiver<bool>>,
 ) -> anyhow::Result<()> {
     let inherited = INHERITED_CONTROL
         .lock()
         .map_err(|_| std::io::Error::other("control listener lock poisoned"))?
         .take();
-    let (listener, socket_owner) = if let Some((inherited, dev, ino)) = inherited {
-        let owner = socket_identity(&path)?;
-        if (owner.device, owner.inode) != (dev, ino) {
-            anyhow::bail!("inherited control pathname changed")
-        }
-        (UnixListener::from_std(inherited)?, owner)
-    } else {
-        clear_stale_socket_entry(&path)?;
-        (bind_with_tight_umask(&path)?, socket_identity(&path)?)
-    };
+    let (listener, socket_owner, was_inherited) = open_control_listener(&path, inherited)?;
     let listener = Arc::new(listener);
     let _ = CONTROL.set((
         Arc::downgrade(&listener),
@@ -1618,6 +1671,9 @@ pub async fn serve(
     // combines this receipt with the peer-server receipt before deciding that
     // this daemon generation may terminate processes loaded from the shared DB.
     let _ = started.send(true);
+    if let Some(ready) = peer_ready.filter(|_| was_inherited) {
+        wait_for_peer(ready, shutdown_rx.clone(), PEER_READY_LIMIT).await;
+    }
 
     loop {
         tokio::select! {
@@ -6823,6 +6879,82 @@ mod tests {
 
         assert!(host.terminate_surface(&a.surface_id).unwrap());
         assert!(host.terminate_surface(&b.surface_id).unwrap());
+    }
+
+    fn passed_listener(path: &std::path::Path) -> (i32, super::SocketIdentity) {
+        use std::os::fd::IntoRawFd;
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let owner = super::socket_identity(path).unwrap();
+        (listener.into_raw_fd(), owner)
+    }
+
+    #[tokio::test]
+    async fn an_inherited_control_listener_keeps_its_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let (fd, owner) = passed_listener(&path);
+        let record = format!("{fd}:{}:{}", owner.device, owner.inode);
+        let inherited = super::inherited_listener(&record, &path).unwrap();
+        let (_listener, now, was_inherited) =
+            super::open_control_listener(&path, Some(inherited)).unwrap();
+        assert!(was_inherited);
+        assert_eq!((now.device, now.inode), (owner.device, owner.inode));
+    }
+
+    #[tokio::test]
+    async fn a_refused_control_listener_is_closed_so_the_path_can_be_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        for record in ["", ":x:1", ":1", ":1:2:3"] {
+            let (fd, _) = passed_listener(&path);
+            assert!(super::inherited_listener(&format!("{fd}{record}"), &path).is_err());
+            let (listener, _, was_inherited) = super::open_control_listener(&path, None).unwrap();
+            assert!(!was_inherited, "{record}");
+            drop(listener);
+            std::fs::remove_file(&path).unwrap();
+        }
+        let (fd, owner) = passed_listener(&path);
+        let record = format!("{fd}:{}:{}", owner.device, owner.inode);
+        assert!(super::inherited_listener(&record, &dir.path().join("other.sock")).is_err());
+        super::open_control_listener(&path, None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_inherited_control_listener_without_its_path_is_bound_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let (fd, owner) = passed_listener(&path);
+        let record = format!("{fd}:{}:{}", owner.device, owner.inode);
+        let inherited = super::inherited_listener(&record, &path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (_listener, _, was_inherited) =
+            super::open_control_listener(&path, Some(inherited)).unwrap();
+        assert!(!was_inherited);
+        std::os::unix::net::UnixStream::connect(&path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_inherited_control_listener_waits_for_the_peer_server() {
+        use tokio::sync::watch;
+        let long = std::time::Duration::from_secs(60);
+        let (ready_tx, ready) = watch::channel(false);
+        let (stop_tx, stop) = watch::channel(false);
+        let waiting = tokio::spawn(super::wait_for_peer(ready.clone(), stop.clone(), long));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        ready_tx.send(true).unwrap();
+        waiting.await.unwrap();
+
+        let (_never_ready, ready) = watch::channel(false);
+        super::wait_for_peer(
+            ready.clone(),
+            stop.clone(),
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+        stop_tx.send(true).unwrap();
+        super::wait_for_peer(ready, stop, long).await;
     }
 
     #[test]

@@ -424,6 +424,20 @@ fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
     assert_eq!(left, [""; 0], "the handoff file is removed once read");
 }
 
+/// The image that takes over already owns the shells, so a listener it cannot
+/// use must not end it.
+#[test]
+fn a_daemon_given_an_unusable_control_listener_binds_its_own() {
+    for record in ["nonsense", "999:1:1"] {
+        let host = Host::start(&[("TERMMESH_REPLACEMENT_CONTROL_FD", record)]);
+        assert!(
+            host.journal().contains("control listener not inherited"),
+            "{record}: {}",
+            host.journal()
+        );
+    }
+}
+
 #[test]
 fn a_second_replacement_carries_on_from_the_first() {
     let undisturbed = Host::start(&[]);

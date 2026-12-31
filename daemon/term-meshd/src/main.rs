@@ -357,7 +357,10 @@ fn limit_malloc_arenas() {
 fn main() -> anyhow::Result<()> {
     // While this is still the only thread: it edits the environment.
     live_upgrade::take_inherited_env();
-    socket::take_control_listener()?;
+    if let Err(error) = socket::take_control_listener() {
+        // Logging is not set up yet.
+        eprintln!("control listener not inherited, binding afresh: {error}");
+    }
     limit_malloc_arenas();
     async_main()
 }
@@ -835,6 +838,7 @@ async fn async_main() -> anyhow::Result<()> {
         runtime_owner,
         shutdown_rx,
         control_started_tx,
+        peer_server_configured.then(|| peer_started_rx.clone()),
     ));
 
     // 6. Wait for a shutdown signal — OR for either required socket to die.
