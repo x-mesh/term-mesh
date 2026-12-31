@@ -26,6 +26,7 @@ mod paste_cleanup;
 mod peer;
 mod proc_children;
 mod proc_files;
+mod project_root;
 mod remote;
 mod shutdown;
 mod socket;

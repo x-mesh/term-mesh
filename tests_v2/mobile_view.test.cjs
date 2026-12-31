@@ -1184,6 +1184,64 @@ test('search and filters narrow the list', async () => {
   assert.equal(app.nodes.get('picker-none').hidden, false);
 });
 
+function sortBy(app, order) {
+  app.nodes.get('picker-sort').value = order;
+  app.nodes.get('picker-sort').dispatch('change');
+}
+
+const agent = (id, state, minute, extra = {}) => listed(id, {
+  agent_cli: 'claude', activity: { state, answered_at: minute && `2026-12-31T10:${minute}:00Z` }, ...extra,
+});
+
+test('an order by activity leads with agents that wait or work, then the newest answers', async () => {
+  const panes = [
+    listed('zsh'), agent('old', 'idle', '05'), agent('silent', null, null), agent('run b', 'working', '01'),
+    agent('new', 'idle', '40'), agent('run a', 'working', '02'), agent('input', 'waiting', '03'),
+    agent('ask', 'waiting', '03', { attention: { id: 'n1', text: 'Needs your input' } }),
+  ];
+  const app = page(panes, {}, {}, { path: '/' });
+  await settle();
+  sortBy(app, 'activity');
+  const order = ['# Needs attention', 'ask', '# Waiting for input', 'input', '# Working', 'run a', 'run b',
+    '# Last answered', 'new', 'old', 'silent', '# Shells', 'zsh'];
+  assert.deepEqual(app.rows(), order);
+  app.setTargets(panes.map(t => t.surface_id === 'run b' ? agent('run b', 'working', '59') : t));
+  app.tick();
+  await settle();
+  assert.deepEqual(app.rows(), order, 'an answer mid-turn does not move a working row');
+});
+
+test('an order by project groups panes of one repository from any workspace', async () => {
+  const app = page([
+    listed('z', { cwd: '/work/web/src', project: 'web' }),
+    listed('no folder', { cwd: '' }),
+    listed('remote', { cwd: '/srv/Api', project: '' }),
+    listed('a', { cwd: '/trees/fix', project: 'web', workspace_id: 'w2', workspace_title: 'server' }),
+  ], {}, {}, { path: '/' });
+  await settle();
+  sortBy(app, 'project');
+  assert.deepEqual(app.rows(), ['# Api', 'remote', '# web', 'a', 'z', '# Other panes', 'no folder']);
+  assert.match(app.nodes.get('picker-list').children[3].children[2].textContent, /^server · /, 'the row names its workspace');
+});
+
+test('the chosen order survives a reload and an unknown one falls back', async () => {
+  const panes = [listed('pane 10'), listed('pane 2', { workspace_id: 'w2', workspace_title: 'server' })];
+  const app = page(panes, {}, {}, { path: '/' });
+  await settle();
+  sortBy(app, 'name');
+  assert.deepEqual(app.rows(), ['# All panes', 'pane 2', 'pane 10']);
+  const again = page(panes, Object.fromEntries(app.storage), {}, { path: '/' });
+  await settle();
+  assert.equal(again.nodes.get('picker-sort').value, 'name');
+  assert.deepEqual(again.rows(), ['# All panes', 'pane 2', 'pane 10']);
+  const unknown = page(panes, { 'term-mesh-sort': '"toString"' }, {}, { path: '/' });
+  await settle();
+  assert.deepEqual(unknown.rows(), ['# web', 'pane 10', '# server', 'pane 2']);
+  unknown.storage.set = () => { throw new Error('storage is full'); };
+  assert.throws(() => sortBy(unknown, 'name'), /storage is full/);
+  assert.deepEqual(unknown.rows(), ['# All panes', 'pane 2', 'pane 10'], 'the order applies even when it cannot be saved');
+});
+
 test('a poll updates a row in place so a tap in progress is not lost', async () => {
   const app = page([listed('a'), listed('b')], {}, {}, { path: '/' });
   await settle();

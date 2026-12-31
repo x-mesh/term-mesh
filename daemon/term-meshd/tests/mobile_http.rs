@@ -8,6 +8,8 @@ mod app_socket;
 #[allow(dead_code)]
 #[path = "../src/http_mobile.rs"]
 mod http_mobile;
+#[path = "../src/project_root.rs"]
+mod project_root;
 #[allow(dead_code)]
 #[path = "../src/remote.rs"]
 mod remote;
@@ -404,6 +406,50 @@ async fn targets_lists_live_entries_and_prunes_dead_sockets() {
     assert_eq!(targets[1]["team_name"], "live-team");
     assert_eq!(targets[1]["keys"], "none");
     assert_eq!(h.registry.lock().await.len(), 2);
+}
+
+#[tokio::test]
+async fn targets_name_the_repository_a_pane_works_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let h = start_tailscale().await;
+    let repo = dir.path().join("shop");
+    let worktree = dir.path().join("worktrees/fix-login");
+    let plain = dir.path().join("notes");
+    std::fs::create_dir_all(repo.join(".git/worktrees/fix-login")).unwrap();
+    std::fs::create_dir_all(repo.join("web/src")).unwrap();
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(
+        worktree.join(".git"),
+        format!(
+            "gitdir: {}\n",
+            repo.join(".git/worktrees/fix-login").display()
+        ),
+    )
+    .unwrap();
+    for (id, cwd) in [
+        ("subfolder", repo.join("web/src")),
+        ("worktree", worktree),
+        ("plain", plain),
+    ] {
+        let spec = EnableSpec {
+            surface_id: id.into(),
+            app_socket: Some(app.path_str()),
+            cwd: cwd.to_string_lossy().into_owned(),
+            ..EnableSpec::default()
+        };
+        h.registry
+            .lock()
+            .await
+            .upsert(spec, remote::now_unix())
+            .unwrap();
+    }
+
+    let targets = targets_by_id_for(&h).await;
+    assert_eq!(targets["subfolder"]["project"], "shop");
+    assert_eq!(targets["worktree"]["project"], "shop");
+    assert_eq!(targets["plain"]["project"], "");
 }
 
 fn synced(app: &FakeApp, id: &str, workspace: &str) -> EnableSpec {

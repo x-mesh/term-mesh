@@ -706,7 +706,7 @@ async fn reader_loop(
                                 name: team.name.clone(),
                                 team_uuid: team.team_uuid.clone(),
                                 working_directory: team.working_directory.clone(),
-                                project_root: super::layout::project_root_for(
+                                project_root: crate::project_root::project_root_for(
                                     &team.working_directory,
                                 ),
                                 agent_names: team.agents.clone(),
