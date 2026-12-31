@@ -55,8 +55,8 @@ final class PeerRelayCurrentSessionSlot: @unchecked Sendable {
     }
 
     /// A terminal clear wins over every late reconnect result. Pass false for
-    /// `continuesShell` when the host restarted: input typed for the old shell
-    /// must not run in the new one.
+    /// `continuesShell` when the host restarted or may have: input typed for
+    /// the old shell must not run in a new one.
     @discardableResult
     func replace(_ replacement: PeerSession, continuesShell: Bool = true) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -6173,7 +6173,7 @@ final class PeerRelaySession {
             connection.session,
             continuesShell: PeerHostInstanceContinuity.compare(
                 remembered: hostInstanceID, observed: connection.hostInstanceID
-            ) != .restarted
+            ) == .same
         ) else {
             await connection.cancel()
             return .failed

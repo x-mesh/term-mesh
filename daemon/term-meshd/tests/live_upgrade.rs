@@ -10,6 +10,7 @@
 mod daemon_guard;
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -539,6 +540,41 @@ fn input_typed_all_through_a_replacement_arrives_once_and_in_order() {
     drop(viewer);
     host.wait("every line", || typed(&host).len() >= sent.len());
     assert_eq!(typed(&host), sent);
+}
+
+/// An unreadable handoff ends the shells and starts the declared one anew under
+/// the same id. What was typed for the old shell must not run in it.
+#[test]
+fn a_viewer_s_last_input_does_not_reach_a_shell_started_afresh() {
+    let id = surface_id(&Host::start(&[TYPED_INTO]).finished());
+    let (mut viewer, inherited) = UnixStream::pair().expect("socket pair");
+    viewer
+        .write_all(&input_frame(&id, b"for the old shell\n"))
+        .expect("write a frame");
+    let fd = inherited.as_raw_fd();
+    // Safety: clears close-on-exec on a descriptor this test owns.
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+    let record = json!([{"fd": fd, "surfaces": [hex::encode(&id)], "unread": ""}]).to_string();
+    let host = Host::start(&[
+        TYPED_INTO,
+        ("TERMMESH_DAEMON_HANDOFF", "/nonexistent/handoff.bin"),
+        ("TERMMESH_DAEMON_HANDOFF_VIEWERS", &record),
+    ]);
+    drop(inherited);
+    assert_eq!(surface_id(&host.finished()), id);
+    let mut rest = Vec::new();
+    viewer
+        .read_to_end(&mut rest)
+        .expect("the daemon ends the connection");
+    drop(viewer);
+
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    viewer.type_in(&id, b"for the new shell\n");
+    host.wait("the new shell's input", || {
+        typed(&host).ends_with("for the new shell\n")
+    });
+    assert_eq!(typed(&host), "for the new shell\n");
 }
 
 #[cfg(debug_assertions)]

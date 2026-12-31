@@ -7,6 +7,7 @@
 //! more output comes and reads its input until the viewer closes: only the
 //! sending side can say which byte was the last.
 
+use std::collections::HashSet;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -215,8 +216,10 @@ pub(crate) fn discard() {
     INHERITED.lock().unwrap().clear();
 }
 
-/// Deliver what the inherited viewers still send, and let them go.
-pub(super) fn drain(manager: &Arc<PtyManager>) {
+/// Deliver what the inherited viewers still send to the `carried_on` surfaces,
+/// and let the viewers go. Input for any other surface was typed for a shell
+/// that ended.
+pub(super) fn drain(manager: &Arc<PtyManager>, carried_on: HashSet<Vec<u8>>) {
     let inherited = std::mem::take(&mut *INHERITED.lock().unwrap());
     if inherited.is_empty() {
         return;
@@ -225,7 +228,9 @@ pub(super) fn drain(manager: &Arc<PtyManager>) {
         "reading the last input of {} viewer connection(s) of the previous image",
         inherited.len()
     );
-    for (held, _) in inherited {
+    for (mut held, _) in inherited {
+        held.surfaces
+            .retain(|id| hex::decode(id).is_ok_and(|id| carried_on.contains(&id)));
         let manager = manager.clone();
         tokio::spawn(async move {
             match tokio::time::timeout(DRAIN_LIMIT, drain_one(held, &manager)).await {
