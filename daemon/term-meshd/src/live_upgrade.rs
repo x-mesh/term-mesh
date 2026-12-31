@@ -26,6 +26,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::peer::handoff::{self, DaemonHandoff, ManagerHandoff};
+use crate::peer::input_handoff;
 use crate::peer::layout::{PeerHost, ResumeOnDrop};
 use crate::peer::surface::{inherited_pipe, PtyManager};
 
@@ -179,6 +180,7 @@ pub fn adopted_surfaces() -> Option<usize> {
 /// them, and the fds are made close-on-exec again so nothing this daemon
 /// forks inherits a pane's PTY master.
 pub fn take_inherited_env() {
+    input_handoff::take_inherited_env();
     let path = std::env::var_os(FILE_ENV);
     let fds = std::env::var(FDS_ENV).ok();
     let agents = std::env::var(AGENTS_ENV).ok();
@@ -267,6 +269,7 @@ pub fn adopt_inherited() -> Option<DaemonHandoff> {
 /// Close what [`adopt_inherited`] returned when this daemon has no peer
 /// server to give it to.
 pub fn discard(handoff: DaemonHandoff) {
+    input_handoff::discard();
     let fds = handoff.manager.fds();
     tracing::error!(
         "no peer server is configured; closing {} inherited fd(s)",
@@ -301,7 +304,7 @@ pub fn check_file(path: &Path) -> Result<String, String> {
     crate::peer::surface::init_screen_engine_from_env()?;
     PtyManager::check_handoff(&handoff.manager)?;
     Ok(format!(
-        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) control-listener-v1",
+        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) viewer-input-v1 control-listener-v1",
         handoff::CHECK_OK,
         version,
         handoff.manager.surfaces.len(),
@@ -439,7 +442,13 @@ fn changed_since_check(binary: &Path, checked: &FileIdentity) -> Option<String> 
     }
 }
 
-async fn check_with(binary: &Path, file: &Path) -> Result<bool, String> {
+/// What the new image can take over besides the handoff file.
+struct Supports {
+    control_listener: bool,
+    viewer_input: bool,
+}
+
+async fn check_with(binary: &Path, file: &Path) -> Result<Supports, String> {
     let mut command = tokio::process::Command::new(binary);
     command
         .arg("--check-handoff")
@@ -451,9 +460,16 @@ async fn check_with(binary: &Path, file: &Path) -> Result<bool, String> {
         .map_err(|_| format!("{} did not answer --check-handoff", binary.display()))?
         .map_err(|error| format!("{}: {error}", binary.display()))?;
     if output.status.success() && confirms_this_format(&output.stdout) {
-        return Ok(String::from_utf8_lossy(&output.stdout)
+        let said = String::from_utf8_lossy(&output.stdout);
+        let line = said
             .lines()
-            .any(|l| confirms_this_format(l.as_bytes()) && l.ends_with(" control-listener-v1")));
+            .find(|line| confirms_this_format(line.as_bytes()))
+            .unwrap_or_default();
+        return Ok(Supports {
+            // Last on the line: an older image looks for it there.
+            control_listener: line.ends_with(" control-listener-v1"),
+            viewer_input: line.contains(" viewer-input-v1"),
+        });
     }
     let said = if output.status.success() {
         "it did not confirm the handoff format".into()
@@ -657,7 +673,7 @@ pub async fn replace_image(
         Ok(identity) => identity,
         Err(error) => return error,
     };
-    let listener_supported = match check_with(&binary, file).await {
+    let supports = match check_with(&binary, file).await {
         Ok(s) => s,
         Err(error) => return error,
     };
@@ -675,6 +691,11 @@ pub async fn replace_image(
         tracing::warn!("E2E handoff hold: waiting {hold:?} with surface admission closed");
         tokio::time::sleep(hold).await;
     }
+    let viewers = if supports.viewer_input {
+        Some(input_handoff::hold().await)
+    } else {
+        None
+    };
     let fds = handoff.manager.fds();
     let stopped_at = std::time::Instant::now();
     let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
@@ -736,7 +757,7 @@ pub async fn replace_image(
                 for &fd in &fds {
                     set_inheritable(fd, true)?;
                 }
-                let _listener = if listener_supported {
+                let _listener = if supports.control_listener {
                     let (fd, record) = crate::socket::copy_control_listener()?;
                     extra.push((crate::socket::CONTROL_ENV, record.into()));
                     set_inheritable(fd.as_raw_fd(), true)?;
@@ -744,6 +765,9 @@ pub async fn replace_image(
                 } else {
                     None
                 };
+                if let Some(record) = viewers.as_ref().and_then(|viewers| viewers.pass_on()) {
+                    extra.push((input_handoff::VIEWERS_ENV, record.into()));
+                }
                 Ok(exec(&binary, &extra))
             })()
             .unwrap_or_else(|e| e);

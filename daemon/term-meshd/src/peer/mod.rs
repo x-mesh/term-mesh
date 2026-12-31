@@ -13,6 +13,7 @@ pub mod connection;
 pub(crate) mod fd_limit;
 pub mod framing;
 pub mod handoff;
+pub(crate) mod input_handoff;
 pub mod layout;
 pub(crate) mod link_open;
 pub(crate) mod mesh_app_route;

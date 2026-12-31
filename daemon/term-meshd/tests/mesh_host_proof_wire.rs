@@ -1,4 +1,5 @@
 mod daemon_guard;
+#[allow(dead_code)] // The daemon uses all of it; this test, one function.
 #[path = "../src/peer/framing.rs"]
 mod framing;
 

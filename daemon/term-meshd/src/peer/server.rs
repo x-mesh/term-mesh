@@ -178,6 +178,7 @@ pub async fn serve(
     // out of. Wired here for the same reason as the manager above: only the
     // daemon has one, and a host without it says so rather than guessing.
     host.set_agents(agents);
+    super::input_handoff::drain(&host.pty);
     serve_with_prepared_host(path, shutdown_rx, host, socket_owner, Some(started)).await
 }
 
