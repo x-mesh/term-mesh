@@ -239,8 +239,16 @@ wake instruction으로 깨어나고, 일반 pane은 텍스트가 그대로 타�
 ### 4.5 Mobile page
 
 `/`는 pane 목록, `/t/<surface_id>`는 pane 화면이다. 목록은 읽지 않은 알림이 있는 pane을
-"확인 필요"로 맨 위에 두고, 나머지를 workspace별로 묶는다. 제목·경로·workspace·호스트·CLI로
-검색하고 에이전트와 셸로 거른다. pane이 하나뿐이면 바로 연다. pane 화면의 ‹ 버튼은 목록으로
+"확인 필요"로 맨 위에 두고, 나머지는 고른 정렬 방식으로 보여 준다. 고른 방식은 그 브라우저에
+저장한다.
+
+- 워크스페이스별(기본): workspace로 묶고 앱의 순서를 따른다.
+- 활동순: 입력 대기, 작업 중, 최근 답변순, 셸 순서로 묶는다. 작업 중인 pane은 답변 시각이
+  계속 바뀌므로 이름순으로 두어, 누르려는 행이 움직이지 않게 한다.
+- 프로젝트순: `project`로 묶어 이름순으로 둔다. `project`가 없으면 `cwd`의 마지막 폴더 이름을 쓴다.
+- 이름순: 묶지 않고 pane 이름순으로 둔다.
+
+제목·경로·프로젝트·workspace·호스트·CLI로 검색하고 에이전트와 셸로 거른다. pane이 하나뿐이면 바로 연다. pane 화면의 ‹ 버튼은 목록으로
 돌아가며, 확인이 필요한 다른 pane의 수를 함께 보여 준다. 휴대폰에서 연 알림은 그 브라우저에만
 본 것으로 기록되고 Mac의 읽음 상태는 바뀌지 않는다. 보던 pane이 사라지면 다른 pane을 대신
 고르지 않고 목록으로 돌아간다. 작성 중인 글이 엉뚱한 pane으로 가지 않게 하기 위해서다.
@@ -311,7 +319,7 @@ frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. CORS 없음. POST�
 |---|---|---|---|
 | GET | `/`, `/t/{surface_id}` | | 모바일 페이지 (`/app.js`, `/app.css` 정적 파일) |
 | GET | `/api/health` | | `{ok, auth_mode, version}` |
-| GET | `/api/targets?surface=<id>` | `surface`를 주면 그 pane만 | `{targets: [{surface_id, kind, team_name, agent_cli, title, cwd, source: gui\|headless, keys, owner, created_at, expires_at, auto, workspace_id, workspace_title, attention, this_host, custom_title, session_name, activity: {state: working\|waiting\|idle\|null, answered_at}\|null}], attention: [{surface_id, id}], total, now}`. `attention`과 `total`은 `surface`와 무관하게 전체 기준이다. 이 Mac의 daemon이 가진 pane(`this_host`)의 `title`과 `cwd`는 daemon이 지금 읽은 값이다. 앱도 모든 pane의 제목과 폴더를 보내지만, 화면에 없는 pane은 예전 값일 수 있어 쓰지 않는다. 직접 붙인 제목은 그대로 둔다. `activity`와 `session_name`은 이 Mac에서 실행 중인 CLI만 채운다. Claude의 상태와 이름은 `~/.claude/sessions/<pid>.json`(`busy`/`waiting`/`idle`/`shell`), Codex의 상태는 rollout 로그에서 읽고, `answered_at`은 로그에 남은 마지막 답변 시각(RFC 3339)이다. 다른 호스트의 pane은 null이다. 호출 시 만료·dead socket entry를 prune |
+| GET | `/api/targets?surface=<id>` | `surface`를 주면 그 pane만 | `{targets: [{surface_id, kind, team_name, agent_cli, title, cwd, project, source: gui\|headless, keys, owner, created_at, expires_at, auto, workspace_id, workspace_title, attention, this_host, custom_title, session_name, activity: {state: working\|waiting\|idle\|null, answered_at}\|null}], attention: [{surface_id, id}], total, now}`. `attention`과 `total`은 `surface`와 무관하게 전체 기준이다. 이 Mac의 daemon이 가진 pane(`this_host`)의 `title`과 `cwd`는 daemon이 지금 읽은 값이다. 앱도 모든 pane의 제목과 폴더를 보내지만, 화면에 없는 pane은 예전 값일 수 있어 쓰지 않는다. 직접 붙인 제목은 그대로 둔다. `project`는 `cwd`가 속한 git 저장소의 폴더 이름이고, 연결된 worktree는 원래 저장소의 이름을 쓴다. 저장소가 아니거나 이 Mac에 없는 경로면 빈 문자열이다. `activity`와 `session_name`은 이 Mac에서 실행 중인 CLI만 채운다. Claude의 상태와 이름은 `~/.claude/sessions/<pid>.json`(`busy`/`waiting`/`idle`/`shell`), Codex의 상태는 rollout 로그에서 읽고, `answered_at`은 로그에 남은 마지막 답변 시각(RFC 3339)이다. 다른 호스트의 pane은 null이다. 호출 시 만료·dead socket entry를 prune |
 | GET | `/api/targets/{id}/screen?lines=200` | `lines` 20..1000 | `{surface_id, kind, lines, text, captured_at}` |
 | GET | `/api/targets/{id}/screen?lines=200&format=styled` | 위와 같음 | `{format: "styled", columns, rows: [[{t, fg?, bg?, b?, d?, i?, u?, inv?}]], cursor: {row, col}\|null, captured_at}`. 앱 `surface.read_screen_grid`(Ghostty render-grid 프레임)의 span을 daemon이 행별로 배치(열 간격은 공백으로 채움, invisible은 공백, scrollback 행 다음에 active 행, 커서·마지막 내용 아래의 빈 행은 제거). fg/bg는 `#rrggbb`(터미널 기본색이면 생략). 구형 앱이면 `format: "text"`로 내려감 |
 | POST | `/api/targets/{id}/text` | `{text, request_id?, mode?, submit?}` | leader: 202 `{request_id, stored, wake_dispatched, request_replayed, claimed_by_leader}` / pane: 200 `{delivered, deduplicated, request_id, mode}` / agent: 202 `{delivered, delivery_scope}` (`team.send`로 한 턴 전달, request_id 10분 dedupe) |

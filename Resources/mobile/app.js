@@ -103,6 +103,13 @@
     'All panes, {n} waiting': '전체 pane, 확인할 pane {n}개',
     'Search panes': 'pane 검색',
     'No pane matches.': '일치하는 pane이 없습니다.',
+    'Sort panes': 'pane 정렬',
+    'By workspace': '워크스페이스별',
+    'By activity': '활동순',
+    'By project': '프로젝트순',
+    'By name': '이름순',
+    'Last answered': '최근 답변순',
+    'Shells': '셸',
     'All {n}': '전체 {n}',
     'Agents {n}': '에이전트 {n}',
     'Shells {n}': '셸 {n}',
@@ -302,6 +309,7 @@
     sessionPlace: $('session-place'),
     picker: $('picker'),
     pickerSearch: $('picker-search'),
+    pickerSort: $('picker-sort'),
     pickerAll: $('picker-all'),
     pickerAgents: $('picker-agents'),
     pickerShells: $('picker-shells'),
@@ -377,6 +385,7 @@
     drafts: {},          // surface id → unsent text
     attention: [],       // [{surface_id, id}] of every pane
     pickerFilter: 'all',
+    pickerSort: 'workspace',
     pickerItems: {},     // key → {node, ...parts}, reused across polls
     pickerOrder: '',
     pickerScroll: 0,
@@ -896,8 +905,67 @@
     return bits.filter(function (bit) { return bit && bit !== name; }).join(' · ');
   }
 
+  // The daemon names no project for a folder outside a repository, or for one
+  // that only another Mac has.
+  function projectOf(t) { return t.project || String(t.cwd || '').split('/').filter(Boolean).pop() || ''; }
+
+  function compareText(a, b) { return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }); }
+  function byName(a, b) { return compareText(targetName(a), targetName(b)); }
+
+  function answeredAt(t) { return Date.parse((t.activity || {}).answered_at) || 0; }
+
+  function groupBy(targets, idOf, titleOf) {
+    var groups = [];
+    var byId = {};
+    targets.forEach(function (t) {
+      var id = idOf(t);
+      if (!byId[id]) {
+        byId[id] = { id: id, title: titleOf(t) || tr('Other panes'), targets: [] };
+        groups.push(byId[id]);
+      }
+      byId[id].targets.push(t);
+    });
+    return groups;
+  }
+
+  // Each order returns the sections of the list; `inWorkspace` rows leave the
+  // workspace out because the heading above them names it.
+  var PICKER_SORTS = {
+    workspace: function (targets) {
+      return groupBy(targets, function (t) { return 'ws:' + (t.workspace_id || ''); }, function (t) { return t.workspace_title; })
+        .map(function (g) { g.inWorkspace = true; return g; });
+    },
+    // A working agent answers every few seconds. Ordering those by name keeps
+    // a row from moving away under the finger.
+    activity: function (targets) {
+      function inState(name) {
+        return function (t) { return isAgentPane(t) && (t.activity || {}).state === name; };
+      }
+      var working = targets.filter(inState('working')).sort(byName);
+      var waiting = targets.filter(inState('waiting')).sort(byName);
+      var shells = targets.filter(function (t) { return !isAgentPane(t); }).sort(byName);
+      var rest = targets.filter(function (t) { return working.concat(waiting, shells).indexOf(t) === -1; });
+      rest.sort(function (a, b) { return answeredAt(b) - answeredAt(a) || byName(a, b); });
+      return [
+        { id: 'input', title: tr('Waiting for input'), targets: waiting },
+        { id: 'working', title: tr('Working'), targets: working },
+        { id: 'answered', title: tr('Last answered'), targets: rest },
+        { id: 'shells', title: tr('Shells'), targets: shells }
+      ];
+    },
+    project: function (targets) {
+      return groupBy(targets.slice().sort(byName), function (t) { return 'project:' + projectOf(t); }, projectOf)
+        .sort(function (a, b) {
+          return (a.id === 'project:') - (b.id === 'project:') || compareText(a.title, b.title);
+        });
+    },
+    name: function (targets) {
+      return [{ id: 'name', title: tr('All panes'), targets: targets.slice().sort(byName) }];
+    }
+  };
+
   function matchesSearch(t, words) {
-    var text = [t.title, t.session_name, t.cwd, t.workspace_title, hostOf(t), t.agent_cli, t.agent_name, t.team_name]
+    var text = [t.title, t.session_name, t.cwd, t.project, t.workspace_title, hostOf(t), t.agent_cli, t.agent_name, t.team_name]
       .join(' ').toLowerCase();
     return words.every(function (word) { return text.indexOf(word) !== -1; });
   }
@@ -928,24 +996,15 @@
       targets.forEach(function (t) { items.push(pickerRow(key, t, !inWorkspace)); });
     }
     section('waiting', tr('Needs attention'), waiting, false);
-    // Repeats rows of the groups below, which a short list has no need for.
-    if (!words.length && state.pickerFilter === 'all' && state.targets.length > 8) {
+    // Repeats rows of the groups below, which a short list has no need for,
+    // and an order by activity already leads with what matters.
+    if (!words.length && state.pickerFilter === 'all' && state.targets.length > 8 && state.pickerSort !== 'activity') {
       var recent = readStore('term-mesh-recent', []).map(function (id) {
         return rest.filter(function (t) { return t.surface_id === id; })[0];
       }).filter(Boolean).slice(0, 3);
       section('recent', tr('Recent'), recent, false);
     }
-    var groups = [];
-    var byId = {};
-    rest.forEach(function (t) {
-      var id = 'ws:' + (t.workspace_id || '');
-      if (!byId[id]) {
-        byId[id] = { id: id, title: t.workspace_title || tr('Other panes'), targets: [] };
-        groups.push(byId[id]);
-      }
-      byId[id].targets.push(t);
-    });
-    groups.forEach(function (g) { section(g.id, g.title, g.targets, true); });
+    PICKER_SORTS[state.pickerSort](rest).forEach(function (g) { section(g.id, g.title, g.targets, g.inWorkspace); });
 
     // Nodes are reused and moved only when the order changes: replacing a row
     // between touch and click would swallow the tap.
@@ -2459,6 +2518,15 @@
   el.back.addEventListener('click', leaveTarget);
   if (window.addEventListener) { window.addEventListener('popstate', route); }
   el.pickerSearch.addEventListener('input', renderPicker);
+  var savedSort = readStore('term-mesh-sort', 'workspace');
+  if (Object.prototype.hasOwnProperty.call(PICKER_SORTS, savedSort)) { state.pickerSort = savedSort; }
+  el.pickerSort.value = state.pickerSort;
+  el.pickerSort.addEventListener('change', function () {
+    state.pickerSort = el.pickerSort.value;
+    window.localStorage.setItem('term-mesh-sort', JSON.stringify(state.pickerSort));
+    renderPicker();
+    el.pickerList.scrollTop = 0;
+  });
   [[el.pickerAll, 'all'], [el.pickerAgents, 'agents'], [el.pickerShells, 'shells']].forEach(function (filter) {
     filter[0].addEventListener('click', function () {
       state.pickerFilter = filter[1];

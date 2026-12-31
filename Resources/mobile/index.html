@@ -38,7 +38,15 @@
 <main id="main">
   <section id="picker" class="picker" aria-label="Panes" hidden>
     <div class="picker-tools">
-      <input id="picker-search" type="search" placeholder="Search panes" aria-label="Search panes" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="picker-find">
+        <input id="picker-search" type="search" placeholder="Search panes" aria-label="Search panes" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <select id="picker-sort" aria-label="Sort panes">
+          <option value="workspace" data-i18n>By workspace</option>
+          <option value="activity" data-i18n>By activity</option>
+          <option value="project" data-i18n>By project</option>
+          <option value="name" data-i18n>By name</option>
+        </select>
+      </div>
       <div class="command-filters" role="group" aria-label="List filter">
         <button id="picker-all" type="button" aria-pressed="true"></button>
         <button id="picker-agents" type="button" aria-pressed="false"></button>

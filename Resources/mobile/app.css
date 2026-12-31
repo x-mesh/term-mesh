@@ -279,7 +279,14 @@ body.chat-mode .view-switch {
   padding: 10px 12px;
 }
 
-.picker-tools input {
+.picker-find {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.picker-tools input,
+.picker-tools select {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;

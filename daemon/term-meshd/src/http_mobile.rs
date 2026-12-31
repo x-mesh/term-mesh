@@ -809,6 +809,11 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
         .map(|title| without_title_spinner(&title).to_string())
         .unwrap_or_else(|| entry.title.clone());
     let activity = running.as_ref().and_then(|s| session_activity(s, &cwd));
+    let project = crate::project_root::project_root_for(&cwd);
+    let project = FsPath::new(&project)
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
     json!({
         "surface_id": entry.surface_id,
         "kind": entry.kind,
@@ -818,6 +823,7 @@ fn target_json(state: &MobileState, entry: &Entry) -> Value {
         "agent_cli": cli,
         "title": title,
         "cwd": cwd,
+        "project": project,
         "source": if entry.app_socket.is_some() { "gui" } else { "headless" },
         "remote_pane": entry.remote_pane,
         "relay_host": entry.relay_host,
