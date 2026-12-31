@@ -752,10 +752,10 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    pub(in crate::peer) fn sample() -> DaemonHandoff {
+    pub(crate) fn sample() -> DaemonHandoff {
         let pane = |n: u8| NodeHandoff::Pane {
             active: vec![n; 16],
             tabs: vec![vec![n; 16], vec![n + 1; 16]],

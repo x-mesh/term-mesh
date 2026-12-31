@@ -6620,7 +6620,7 @@ fn spawn_from_spec_with_env(
 }
 
 /// Whether `fd`, named by a handoff, is an open pipe in this process.
-fn inherited_pipe(fd: RawFd) -> std::io::Result<()> {
+pub(crate) fn inherited_pipe(fd: RawFd) -> std::io::Result<()> {
     // Safety: fstat on an integer into a local; a closed number fails.
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut stat) } != 0 || stat.st_mode & libc::S_IFMT != libc::S_IFIFO {
