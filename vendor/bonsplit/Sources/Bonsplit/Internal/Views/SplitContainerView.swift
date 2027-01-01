@@ -456,8 +456,7 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
             context.coordinator.initialDividerApplyAttempts = 0
 
             if animationOrigin != nil {
-                let targetPosition = availableSize * 0.5
-                splitState.dividerPosition = 0.5
+                let targetPosition = availableSize * splitState.dividerPosition
 
                 if shouldAnimate {
                     // Position at edge while new pane is hidden
@@ -531,15 +530,13 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                                 pane.heldHeaderWidth = nil
                             }
                             context.coordinator.isAnimating = false
-                            // Re-assert exact 0.5 ratio to prevent pixel-rounding drift
-                            splitState.dividerPosition = 0.5
-                            context.coordinator.lastAppliedPosition = 0.5
                             // The slide's end was measured when it started. An
                             // enclosing split sliding at the same time has
                             // resized this one since, which can leave the
-                            // second pane with no width at all.
+                            // second pane with no width at all, and another
+                            // split can have given this one a new ratio.
                             if let splitView = context.coordinator.splitView {
-                                context.coordinator.syncPosition(0.5, in: splitView)
+                                context.coordinator.syncPosition(splitState.dividerPosition, in: splitView)
                             }
                             if holdsContent {
                                 controller.splitEntryHoldEnded(holdId)
@@ -800,6 +797,7 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
         var secondHostingController: NSHostingController<AnyView>?
         private var lastPassiveGeometryFrames: [CGRect] = []
         private var passiveGeometryNotificationPending = false
+        private var syncAfterLayoutPending = false
 
         init(
             splitState: SplitState,
@@ -949,8 +947,10 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
         func syncPosition(_ statePosition: CGFloat, in splitView: NSSplitView, layout: Bool = true) {
             guard (splitView as? ThemedSplitView)?.ownsChildLayout != true else { return }
             guard !isAnimating else { return }
-            guard !isSyncingProgrammatically else { return }
-            guard splitContainerProgrammaticSyncDepth == 0 else { return }
+            guard !isSyncingProgrammatically, splitContainerProgrammaticSyncDepth == 0 else {
+                syncPositionAfterCurrentLayout(in: splitView)
+                return
+            }
 
             guard splitView.arrangedSubviews.count >= 2 else {
                 // Structural updates can temporarily remove an arranged subview.
@@ -991,6 +991,20 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
             let pixelPosition = availableSize * clampedStatePosition
             setPositionSafely(pixelPosition, in: splitView, layout: layout)
             lastAppliedPosition = clampedStatePosition
+        }
+
+        /// A split whose divider changed together with an enclosing one is
+        /// updated while that one lays out, where it cannot move its own
+        /// divider. Nothing updates it again, so it has to ask for a turn.
+        private func syncPositionAfterCurrentLayout(in splitView: NSSplitView) {
+            guard !syncAfterLayoutPending else { return }
+            syncAfterLayoutPending = true
+            DispatchQueue.main.async { [weak self, weak splitView] in
+                guard let self else { return }
+                self.syncAfterLayoutPending = false
+                guard let splitView else { return }
+                self.syncPosition(self.splitState.dividerPosition, in: splitView)
+            }
         }
 
         func splitViewWillResizeSubviews(_ notification: Notification) {
