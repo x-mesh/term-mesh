@@ -16,20 +16,38 @@ from termmesh import termmesh, termmeshError
 
 SOCKET_PATH = os.environ.get("TERMMESH_SOCKET", "/tmp/term-mesh-debug.sock")
 SETTLE_S = 1.5
+# A pane at the edge of the window and one beside a divider differ by up to 4 points.
+TOLERANCE = 8
 
 
-def _off_screen(c: termmesh, expected: list) -> list:
-    """What keeps each expected terminal from filling its pane, empty when nothing does."""
+def _insets(c: termmesh, expected: list) -> tuple:
+    """Where each terminal sits relative to its pane, and the terminals with no place on screen."""
     panels = {p.get("panelId"): p for p in c.layout_debug().get("selectedPanels") or []}
-    problems = []
+    insets, missing = {}, []
     for index, surface in expected:
         p = panels.get(surface) or {}
         pane, view = p.get("paneFrame"), p.get("viewFrame")
         if p.get("hidden") or not p.get("inWindow") or not pane or not view:
-            problems.append(f"terminal {index} is off screen: {p}")
-        elif pane["width"] - view["width"] > 20 or view["width"] - pane["width"] > 2:
-            problems.append(f"terminal {index} is {view['width']:.0f} wide in a {pane['width']:.0f} pane")
-    return problems
+            missing.append(f"terminal {index} is off screen: {p}")
+            continue
+        insets[index] = {
+            "left": view["x"] - pane["x"],
+            # Panes count y from the top of the window and terminals from the
+            # bottom, so this sum is the same for every terminal in its pane.
+            "bottom": view["y"] + pane["y"] + pane["height"],
+            "width": pane["width"] - view["width"],
+            "height": pane["height"] - view["height"],
+        }
+    return insets, missing
+
+
+def _wait_unread(c: termmesh, surface: str) -> None:
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if any(n.get("surface_id") == surface and not n.get("is_read") for n in c.list_notifications()):
+            return
+        time.sleep(0.05)
+    raise termmeshError(f"No unread notification for {surface}: {c.list_notifications()}")
 
 
 def _close_after_notification(c: termmesh, notified: int, closed: int) -> list:
@@ -43,14 +61,21 @@ def _close_after_notification(c: termmesh, notified: int, closed: int) -> list:
         surfaces = list(enumerate(s[1] for s in c.list_surfaces(workspace)))
         if len(surfaces) != 3:
             raise termmeshError(f"Expected 3 terminals, got {surfaces}")
-        before = _off_screen(c, surfaces)
-        if before:
-            raise termmeshError(f"Terminals missing before the close: {before}")
+        before, missing = _insets(c, surfaces)
+        if missing:
+            raise termmeshError(f"Terminals missing before the close: {missing}")
+        c.clear_notifications()
         c.notify_surface(surfaces[notified][1], "regression")
+        _wait_unread(c, surfaces[notified][1])
         time.sleep(0.5)
         c.close_surface(surfaces[closed][1])
         time.sleep(SETTLE_S)
-        problems = _off_screen(c, [s for s in surfaces if s[0] != closed])
+        after, problems = _insets(c, [s for s in surfaces if s[0] != closed])
+        problems += [
+            f"terminal {index} moved in its pane: {now}, was {before[index]}"
+            for index, now in after.items()
+            if any(abs(now[edge] - before[index][edge]) > TOLERANCE for edge in now)
+        ]
         return [f"notified {notified}, closed {closed}: {problem}" for problem in problems]
     finally:
         c.close_workspace(workspace)
