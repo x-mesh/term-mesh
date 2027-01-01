@@ -10,21 +10,63 @@ use peer_proto::MAX_FRAME_BYTES;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub async fn read_envelope<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Envelope> {
-    let mut len_buf = [0u8; 4];
-    reader.read_exact(&mut len_buf).await?;
+/// Reads envelopes off a stream. Dropping a pending [`FrameReader::next`]
+/// loses nothing: a partial frame stays here for the next call.
+#[derive(Default)]
+pub struct FrameReader {
+    unread: Vec<u8>,
+}
+
+impl FrameReader {
+    pub fn with_unread(unread: Vec<u8>) -> Self {
+        Self { unread }
+    }
+
+    /// Bytes taken off the stream that no returned envelope covers.
+    pub fn unread(&self) -> &[u8] {
+        &self.unread
+    }
+
+    pub async fn next<R: AsyncRead + Unpin>(&mut self, reader: &mut R) -> io::Result<Envelope> {
+        loop {
+            let missing = match self.unread.first_chunk::<4>() {
+                None => 4 - self.unread.len(),
+                Some(len_buf) => {
+                    let len = u32::from_le_bytes(*len_buf);
+                    if len > MAX_FRAME_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("frame length {len} exceeds {MAX_FRAME_BYTES}"),
+                        ));
+                    }
+                    let end = 4 + len as usize;
+                    if self.unread.len() >= end {
+                        let env = decode_envelope(&self.unread[4..end]);
+                        self.unread.drain(..end);
+                        return env;
+                    }
+                    end - self.unread.len()
+                }
+            };
+            // Never past the frame: what is still in the socket needs no
+            // carrying across a daemon replacement.
+            self.unread.reserve(missing);
+            if (&mut *reader)
+                .take(missing as u64)
+                .read_buf(&mut self.unread)
+                .await?
+                == 0
+            {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+    }
+}
+
+fn decode_envelope(bytes: &[u8]) -> io::Result<Envelope> {
     #[cfg(all(test, feature = "path-bench"))]
     let received = super::path_bench::tick();
-    let len = u32::from_le_bytes(len_buf);
-    if len > MAX_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("frame length {len} exceeds {MAX_FRAME_BYTES}"),
-        ));
-    }
-    let mut buf = vec![0u8; len as usize];
-    reader.read_exact(&mut buf).await?;
-    let env = Envelope::decode(buf.as_slice())
+    let env = Envelope::decode(bytes)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("decode: {e}")))?;
     #[cfg(all(test, feature = "path-bench"))]
     if matches!(
@@ -34,6 +76,12 @@ pub async fn read_envelope<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<E
         super::path_bench::KEY_START.store(received, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(env)
+}
+
+/// One envelope from a stream that is read by nothing else.
+#[cfg(test)]
+pub async fn read_envelope<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Envelope> {
+    FrameReader::default().next(reader).await
 }
 
 pub async fn write_envelope<W: AsyncWrite + Unpin>(

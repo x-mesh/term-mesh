@@ -10,6 +10,7 @@
 mod daemon_guard;
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -449,6 +450,157 @@ fn a_daemon_given_an_unusable_control_listener_binds_its_own() {
             host.journal()
         );
     }
+}
+
+/// A declared shell that keeps what is typed into it in `$HOME/typed`.
+const TYPED_INTO: (&str, &str) = (
+    "TERMMESH_PEER_SURFACES",
+    "shell=sh -c 'stty raw -echo; echo emit-done; exec cat > $HOME/typed'",
+);
+
+fn typed(host: &Host) -> String {
+    std::fs::read_to_string(host.root.join("typed")).unwrap_or_default()
+}
+
+fn surface_id(surface: &Value) -> Vec<u8> {
+    hex::decode(surface["surface_id"].as_str().expect("surface id")).expect("hex")
+}
+
+fn input_frame(surface_id: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let envelope = Envelope {
+        seq: 1000,
+        correlation_id: 0,
+        payload: Some(Payload::Input(Input {
+            surface_id: surface_id.to_vec(),
+            kind: Some(input::Kind::Keys(bytes.to_vec())),
+        })),
+    }
+    .encode_to_vec();
+    let mut frame = (envelope.len() as u32).to_le_bytes().to_vec();
+    frame.extend(envelope);
+    frame
+}
+
+/// The viewer cannot know that its daemon is being replaced: what it writes
+/// before it sees the connection end has to arrive, a frame that the old
+/// image read half of included.
+#[test]
+fn a_viewer_s_last_input_crosses_a_replacement() {
+    let host = Host::start(&[TYPED_INTO]);
+    let id = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    viewer.type_in(&id, b"one\n");
+    let split = input_frame(&id, b"two\n");
+    viewer.stream.write_all(&split[..9]).expect("half a frame");
+    host.wait("the first line", || typed(&host) == "one\n");
+
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the new image", || {
+        host.journal()
+            .contains("reading the last input of 1 viewer")
+    });
+    assert!(
+        host.journal().contains("which had read 9 bytes of it"),
+        "the old image read the half frame: {}",
+        host.journal()
+    );
+    viewer
+        .stream
+        .write_all(&split[9..])
+        .expect("the other half");
+    viewer.type_in(&id, b"three\n");
+
+    let mut rest = Vec::new();
+    viewer
+        .stream
+        .read_to_end(&mut rest)
+        .expect("the new image ends the connection");
+    viewer.type_in(&id, b"four\n");
+    drop(viewer);
+
+    host.wait("the last line", || typed(&host).ends_with("four\n"));
+    assert_eq!(typed(&host), "one\ntwo\nthree\nfour\n");
+}
+
+#[test]
+fn input_typed_all_through_a_replacement_arrives_once_and_in_order() {
+    let host = Host::start(&[TYPED_INTO]);
+    let id = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    let mut output = viewer.stream.try_clone().expect("second handle");
+    let ended = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut output, &mut std::io::sink());
+    });
+    let mut sent = String::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| assert_eq!(host.replace_with(OWN_BINARY), None));
+        while !ended.is_finished() {
+            let line = format!("{}\n", sent.lines().count());
+            viewer.type_in(&id, line.as_bytes());
+            sent.push_str(&line);
+            std::thread::sleep(Duration::from_micros(300));
+        }
+    });
+    drop(viewer);
+    host.wait("every line", || typed(&host).len() >= sent.len());
+    assert_eq!(typed(&host), sent);
+}
+
+/// An unreadable handoff ends the shells and starts the declared one anew under
+/// the same id. What was typed for the old shell must not run in it.
+#[test]
+fn a_viewer_s_last_input_does_not_reach_a_shell_started_afresh() {
+    let id = surface_id(&Host::start(&[TYPED_INTO]).finished());
+    let (mut viewer, inherited) = UnixStream::pair().expect("socket pair");
+    viewer
+        .write_all(&input_frame(&id, b"for the old shell\n"))
+        .expect("write a frame");
+    let fd = inherited.as_raw_fd();
+    // Safety: clears close-on-exec on a descriptor this test owns.
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+    let record = json!([{"fd": fd, "surfaces": [hex::encode(&id)], "unread": ""}]).to_string();
+    let host = Host::start(&[
+        TYPED_INTO,
+        ("TERMMESH_DAEMON_HANDOFF", "/nonexistent/handoff.bin"),
+        ("TERMMESH_DAEMON_HANDOFF_VIEWERS", &record),
+    ]);
+    drop(inherited);
+    assert_eq!(surface_id(&host.finished()), id);
+    let mut rest = Vec::new();
+    viewer
+        .read_to_end(&mut rest)
+        .expect("the daemon ends the connection");
+    drop(viewer);
+
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    viewer.type_in(&id, b"for the new shell\n");
+    host.wait("the new shell's input", || {
+        typed(&host).ends_with("for the new shell\n")
+    });
+    assert_eq!(typed(&host), "for the new shell\n");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_viewer_types_on_after_a_replacement_that_failed() {
+    let host = Host::start(&[TYPED_INTO, ("TERMMESH_HANDOFF_FAIL_EXEC", "1")]);
+    let id = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    let split = input_frame(&id, b"one\n");
+    viewer.stream.write_all(&split[..9]).expect("half a frame");
+
+    assert!(host.replace_with(OWN_BINARY).expect("a reply")["error"].is_object());
+
+    viewer
+        .stream
+        .write_all(&split[9..])
+        .expect("the other half");
+    viewer.type_in(&id, b"two\n");
+    host.wait("both lines", || typed(&host) == "one\ntwo\n");
 }
 
 /// A pipe nobody reads fails every write, as a log on a full disk does. The

@@ -32,7 +32,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{broadcast, mpsc, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
-use super::framing::{read_envelope, write_envelope};
+use super::framing::{write_envelope, FrameReader};
 use super::layout::{self, PeerHost};
 use super::surface::{
     EnsureDisposition, EnsureError, EnsureOutcome, EnsureRestartPolicy, PtyChunk, PtySurface,
@@ -442,8 +442,19 @@ async fn reader_loop(
     // consulted only for durable Project presentation ownership.
     let mut project_owner_peer_ids: Vec<Vec<u8>> = Vec::new();
 
+    let mut frames = FrameReader::default();
+    let mut gate = super::input_handoff::Gate::register();
+
     loop {
-        let env = match read_envelope(&mut reader).await {
+        let read = tokio::select! {
+            biased;
+            _ = gate.asked() => {
+                gate.hold(reader.as_ref(), attached.keys(), frames.unread()).await;
+                continue;
+            }
+            read = frames.next(&mut reader) => read,
+        };
+        let env = match read {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 tracing::info!(
@@ -3396,7 +3407,10 @@ pub(crate) fn random_peer_bytes(len: usize) -> Vec<u8> {
     out
 }
 
-async fn write_surface_input(surface: Arc<PtySurface>, bytes: Vec<u8>) -> std::io::Result<()> {
+pub(super) async fn write_surface_input(
+    surface: Arc<PtySurface>,
+    bytes: Vec<u8>,
+) -> std::io::Result<()> {
     tokio::task::spawn_blocking(move || surface.write_all(&bytes))
         .await
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Interrupted, e.to_string()))?

@@ -43,6 +43,7 @@ final class PeerRelayCurrentSessionSlot: @unchecked Sendable {
     private let lock = NSLock()
     private var session: PeerSession?
     private var isTerminal = false
+    private var shellStartedAtNs: UInt64 = 0
 
     init(_ session: PeerSession) {
         self.session = session
@@ -53,19 +54,102 @@ final class PeerRelayCurrentSessionSlot: @unchecked Sendable {
         return session
     }
 
-    /// A terminal clear wins over every late reconnect result.
+    /// A terminal clear wins over every late reconnect result. Pass false for
+    /// `continuesShell` when the host restarted or may have: input typed for
+    /// the old shell must not run in a new one.
     @discardableResult
-    func replace(_ replacement: PeerSession) -> Bool {
+    func replace(_ replacement: PeerSession, continuesShell: Bool = true) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !isTerminal else { return false }
         session = replacement
+        if !continuesShell { shellStartedAtNs = DispatchTime.now().uptimeNanoseconds }
         return true
+    }
+
+    /// Whether input read at `readAtNs` was typed for the shell that the
+    /// current session reaches.
+    func reachesShell(ofInputReadAt readAtNs: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return readAtNs >= shellStartedAtNs
+    }
+
+    /// The session that takes over from `failed`, or nil when the pane ended
+    /// or none came by `deadlineNs`.
+    func successor(of failed: PeerSession, by deadlineNs: UInt64) async -> PeerSession? {
+        while let current = snapshot() {
+            guard DispatchTime.now().uptimeNanoseconds < deadlineNs else { return nil }
+            if current !== failed { return current }
+            do { try await Task.sleep(nanoseconds: 10_000_000) } catch { return nil }
+        }
+        return nil
     }
 
     func clear() {
         lock.lock(); defer { lock.unlock() }
         isTerminal = true
         session = nil
+    }
+}
+
+/// Sends a pane's typed input, and keeps what is typed while the pane
+/// reconnects instead of dropping it. Used by the one input pump of a pane, in
+/// order, so waiting here also holds back everything typed after.
+struct PeerRelayInputSender {
+    /// A daemon replacement reconnects within about 2 s. Text older than this
+    /// would run long after its user stopped expecting it.
+    static let holdLimitNs: UInt64 = 5_000_000_000
+
+    let slot: PeerRelayCurrentSessionSlot
+    let surfaceID: Data
+    /// False for a pane on a shared session, which this slot never replaces.
+    let reconnects: Bool
+    let holdLimitNs: UInt64
+    /// The session whose outage outlasted the limit. The rest of what is typed
+    /// during it is dropped too: a line without its beginning is worse than none.
+    private var abandoned: PeerSession?
+
+    init(
+        slot: PeerRelayCurrentSessionSlot, surfaceID: Data, reconnects: Bool,
+        holdLimitNs: UInt64 = Self.holdLimitNs
+    ) {
+        self.slot = slot
+        self.surfaceID = surfaceID
+        self.reconnects = reconnects
+        self.holdLimitNs = holdLimitNs
+    }
+
+    /// Returns when the input was sent. Throws the send's error when it is
+    /// dropped. `onFailure` hears of every failed send as it happens.
+    mutating func send(
+        _ keys: Data, readAtNs: UInt64, on session: PeerSession,
+        onFailure: (PeerSession, Error) async -> Void
+    ) async throws {
+        var session = session
+        while true {
+            do {
+                guard slot.reachesShell(ofInputReadAt: readAtNs) else {
+                    throw UnixSocketTransportError.closed
+                }
+                try await session.sendInput(surfaceID: surfaceID, keys: keys)
+                return
+            } catch {
+                await onFailure(session, error)
+                // Only `.closed` proves that nothing was written. After any
+                // other error the host may have the input, and sending it
+                // again could run a command twice.
+                guard reconnects, error as? UnixSocketTransportError == .closed,
+                      abandoned !== session,
+                      slot.reachesShell(ofInputReadAt: readAtNs)
+                else { throw error }
+                guard let next = await slot.successor(
+                    of: session, by: readAtNs &+ holdLimitNs
+                ) else {
+                    abandoned = session
+                    throw error
+                }
+                session = next
+            }
+        }
     }
 }
 
@@ -5182,6 +5266,9 @@ final class PeerRelaySession {
                     minIntervalNanos: RelayStallLogGate.defaultMinIntervalNanos
                 )
                 var inputSendFailures: UInt64 = 0
+                var inputSender = PeerRelayInputSender(
+                    slot: self.currentSessionSlot, surfaceID: surfaceID, reconnects: ownsSession
+                )
                 do {
                     for try await frame in reader.frames() {
                         if frame.type == kTypeKeyInput {
@@ -5245,7 +5332,10 @@ final class PeerRelaySession {
                             }
                             let sendStartedAt = DispatchTime.now().uptimeNanoseconds
                             do {
-                                try await current.sendInput(surfaceID: surfaceID, keys: frame.payload)
+                                try await inputSender.send(
+                                    frame.payload, readAtNs: frame.readAtNs, on: current,
+                                    onFailure: { await self.noteKeySendFailure(on: $0, error: $1) }
+                                )
                                 completedAt = DispatchTime.now().uptimeNanoseconds
                                 outcome = .sent
                             } catch {
@@ -5262,7 +5352,6 @@ final class PeerRelaySession {
                                         "Peer key input dropped — send failed (\(inputSendFailures) total): \(error) host=\(hostLabel) surface=\(surfaceLabel) session=\(Self.sessionTag(current)) pump=\(pumpStage.describe())"
                                     )
                                 }
-                                await self.noteKeySendFailure(on: current, error: error)
                             }
                             // A slow send is the input-path counterpart of the
                             // writer stall above: the wire, the remote session,
@@ -5580,7 +5669,12 @@ final class PeerRelaySession {
         // coverage is arriving at it from here.) Kept rather than deleted: one
         // suspension point added to that window makes it reachable again, and
         // this is the case it exists for.
-        guard currentSessionSlot.replace(newConnection.session) else {
+        guard currentSessionSlot.replace(
+            newConnection.session,
+            continuesShell: PeerHostInstanceContinuity.compare(
+                remembered: hostInstanceID, observed: newConnection.hostInstanceID
+            ) != .restarted
+        ) else {
             await newConnection.cancel()
             return
         }
@@ -6075,7 +6169,12 @@ final class PeerRelaySession {
         // alone cannot say which one ran; that test tells them apart by the gate
         // generation, which advances only once `replaceSession` below has run.
         // This stays as the backstop for a future suspension point.
-        guard currentSessionSlot.replace(connection.session) else {
+        guard currentSessionSlot.replace(
+            connection.session,
+            continuesShell: PeerHostInstanceContinuity.compare(
+                remembered: hostInstanceID, observed: connection.hostInstanceID
+            ) == .same
+        ) else {
             await connection.cancel()
             return .failed
         }

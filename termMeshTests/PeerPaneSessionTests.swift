@@ -90,6 +90,146 @@ final class PeerRelayCurrentSessionSlotTests: XCTestCase {
     }
 }
 
+final class PeerRelayInputSenderTests: XCTestCase {
+    private actor Wire {
+        private(set) var sent: [String] = []
+        var error: Error?
+        init(error: Error? = nil) { self.error = error }
+        func write(_ frame: Data) throws {
+            if let error { throw error }
+            let envelope = try Termmesh_Peer_V1_Envelope(serializedBytes: frame.dropFirst(4))
+            sent.append(String(decoding: envelope.input.keys, as: UTF8.self))
+        }
+    }
+
+    private func session(on wire: Wire) -> PeerSession {
+        PeerSession(read: { throw CancellationError() }, write: { try await wire.write($0) })
+    }
+
+    private var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+
+    private func sender(
+        _ slot: PeerRelayCurrentSessionSlot, reconnects: Bool = true, holdMs: UInt64 = 5_000
+    ) -> PeerRelayInputSender {
+        PeerRelayInputSender(
+            slot: slot, surfaceID: Data([1]), reconnects: reconnects, holdLimitNs: holdMs * 1_000_000
+        )
+    }
+
+    func test_inputTypedWhileReconnectingGoesToTheReplacementInOrder() async throws {
+        let dead = session(on: Wire(error: UnixSocketTransportError.closed))
+        let wire = Wire()
+        let replacement = session(on: wire)
+        let slot = PeerRelayCurrentSessionSlot(dead)
+        var sender = sender(slot)
+        Task {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            slot.replace(replacement)
+        }
+        var failures = 0
+        try await sender.send(Data("a".utf8), readAtNs: now, on: dead) { _, _ in failures += 1 }
+        try await sender.send(
+            Data("b".utf8), readAtNs: now, on: try XCTUnwrap(slot.snapshot())
+        ) { _, _ in failures += 1 }
+        let sent = await wire.sent
+        XCTAssertEqual(sent, ["a", "b"])
+        XCTAssertEqual(failures, 1)
+    }
+
+    func test_inputThatMayHaveBeenSentIsNotSentAgain() async {
+        let failed = session(on: Wire(error: UnixSocketTransportError.underlying(description: "reset")))
+        let wire = Wire()
+        let slot = PeerRelayCurrentSessionSlot(failed)
+        slot.replace(session(on: wire))
+        var sender = sender(slot)
+        do {
+            try await sender.send(Data("a".utf8), readAtNs: now, on: failed) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        let sent = await wire.sent
+        XCTAssertEqual(sent, [])
+    }
+
+    func test_inputTypedForAShellThatEndedDoesNotReachItsReplacement() async throws {
+        let dead = session(on: Wire(error: UnixSocketTransportError.closed))
+        let wire = Wire()
+        let replacement = session(on: wire)
+        let slot = PeerRelayCurrentSessionSlot(dead)
+        var sender = sender(slot)
+        let typedBefore = now
+        Task {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            slot.replace(replacement, continuesShell: false)
+        }
+        do {
+            try await sender.send(Data("a".utf8), readAtNs: typedBefore, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        // Queued behind the first and read off the relay before the new shell.
+        do {
+            try await sender.send(Data("b".utf8), readAtNs: typedBefore, on: replacement) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        try await sender.send(Data("c".utf8), readAtNs: now, on: replacement) { _, _ in }
+        let sent = await wire.sent
+        XCTAssertEqual(sent, ["c"])
+    }
+
+    func test_anOutageLongerThanTheLimitDropsAllThatWasTypedInIt() async throws {
+        let dead = session(on: Wire(error: UnixSocketTransportError.closed))
+        let slot = PeerRelayCurrentSessionSlot(dead)
+        var sender = sender(slot, holdMs: 50)
+        for _ in 0..<2 {
+            let started = now
+            do {
+                try await sender.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+                XCTFail("the send must fail")
+            } catch {}
+        }
+        let started = now
+        try? await sender.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+        XCTAssertLessThan(now - started, 40_000_000, "an abandoned outage is not waited for again")
+        let wire = Wire()
+        let replacement = session(on: wire)
+        slot.replace(replacement)
+        try await sender.send(Data("b".utf8), readAtNs: now, on: replacement) { _, _ in }
+        let sent = await wire.sent
+        XCTAssertEqual(sent, ["b"])
+    }
+
+    func test_inputOlderThanTheLimitIsNotSentToAReplacementAlreadyThere() async {
+        let dead = session(on: Wire(error: UnixSocketTransportError.closed))
+        let wire = Wire()
+        let slot = PeerRelayCurrentSessionSlot(dead)
+        slot.replace(session(on: wire))
+        var sender = sender(slot, holdMs: 50)
+        do {
+            try await sender.send(Data("a".utf8), readAtNs: now - 60_000_000, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        let sent = await wire.sent
+        XCTAssertEqual(sent, [])
+    }
+
+    func test_aPaneThatEndsOrSharesItsSessionDoesNotHoldInput() async {
+        let dead = session(on: Wire(error: UnixSocketTransportError.closed))
+        let slot = PeerRelayCurrentSessionSlot(dead)
+        var shared = sender(slot, reconnects: false)
+        var owned = sender(slot)
+        let started = now
+        do {
+            try await shared.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        slot.clear()
+        do {
+            try await owned.send(Data("a".utf8), readAtNs: started, on: dead) { _, _ in }
+            XCTFail("the send must fail")
+        } catch {}
+        XCTAssertLessThan(now - started, 1_000_000_000)
+    }
+}
+
 final class RelayTelemetryStoreTests: XCTestCase {
     func testHostInputPathTelemetryMapsOnlyWhenSchemaIsPresent() {
         let store = RelayTelemetryStore()

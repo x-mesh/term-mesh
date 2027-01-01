@@ -120,6 +120,13 @@ pub async fn serve(
         }
         None => (Arc::new(PtyManager::new()), None),
     };
+    // Before any shell is started: a declared one gets the id its predecessor
+    // had, and must not run what was typed for that one.
+    let carried_on = manager
+        .list()
+        .iter()
+        .map(|surface| surface.surface_id.clone())
+        .collect();
     manager.spawn_from_config();
     let workspaces_path = persist::default_workspaces_path();
     // Held until this listener returns, so an offline repair tool can tell the
@@ -178,6 +185,7 @@ pub async fn serve(
     // out of. Wired here for the same reason as the manager above: only the
     // daemon has one, and a host without it says so rather than guessing.
     host.set_agents(agents);
+    super::input_handoff::drain(&host.pty, carried_on);
     serve_with_prepared_host(path, shutdown_rx, host, socket_owner, Some(started)).await
 }
 
