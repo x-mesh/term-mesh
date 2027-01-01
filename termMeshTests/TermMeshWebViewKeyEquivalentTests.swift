@@ -7404,19 +7404,53 @@ final class TerminalWindowPortalLifecycleTests: XCTestCase {
         let destination = NSWindow()
         let oldAnchor = try XCTUnwrap(source.contentView)
         let newAnchor = try XCTUnwrap(destination.contentView)
-        let hosted = NSView()
+        let hosted = GhosttySurfaceScrollView(surfaceView: GhosttyNSView(frame: .zero))
         let retiring = GhosttyTerminalView.Coordinator()
         let incoming = GhosttyTerminalView.Coordinator()
         oldAnchor.addSubview(hosted)
-        retiring.recordBinding(to: oldAnchor)
+        retiring.recordBinding(of: hosted, to: oldAnchor)
         XCTAssertFalse(retiring.wasReplaced(in: hosted))
         XCTAssertFalse(incoming.wasReplaced(in: hosted), "A new coordinator must be able to take over")
 
         hosted.removeFromSuperview()
         newAnchor.addSubview(hosted)
-        incoming.recordBinding(to: newAnchor)
+        incoming.recordBinding(of: hosted, to: newAnchor)
         XCTAssertTrue(retiring.wasReplaced(in: hosted))
         XCTAssertFalse(incoming.wasReplaced(in: hosted))
+    }
+
+    func testRetiringCoordinatorCannotTakeTerminalBackInTheSameWindow() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        let oldAnchor = NSView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        let newAnchor = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 120))
+        content.addSubview(oldAnchor)
+        content.addSubview(newAnchor)
+        let hosted = GhosttySurfaceScrollView(surfaceView: GhosttyNSView(frame: .zero))
+        let other = GhosttySurfaceScrollView(surfaceView: GhosttyNSView(frame: .zero))
+        let retiring = GhosttyTerminalView.Coordinator()
+        let incoming = GhosttyTerminalView.Coordinator()
+
+        TerminalWindowPortalRegistry.bind(hostedView: hosted, to: oldAnchor, visibleInUI: true)
+        retiring.recordBinding(of: hosted, to: oldAnchor)
+        XCTAssertFalse(retiring.wasReplaced(in: hosted))
+        XCTAssertFalse(incoming.wasReplaced(in: hosted), "A new coordinator must be able to take over")
+
+        TerminalWindowPortalRegistry.bind(hostedView: hosted, to: newAnchor, visibleInUI: true)
+        incoming.recordBinding(of: hosted, to: newAnchor)
+        XCTAssertTrue(retiring.wasReplaced(in: hosted))
+        XCTAssertFalse(incoming.wasReplaced(in: hosted))
+
+        TerminalWindowPortalRegistry.bind(hostedView: other, to: oldAnchor, visibleInUI: true)
+        XCTAssertFalse(retiring.wasReplaced(in: other), "Only the terminal it lost is off limits")
+
+        newAnchor.removeFromSuperview()
+        XCTAssertFalse(retiring.wasReplaced(in: hosted), "The terminal is free again once its view is gone")
     }
 
     func testFrameOnlyRevealUnhidesPortalAfterEmptyLayout() throws {
