@@ -5561,18 +5561,26 @@ struct GhosttyTerminalView: NSViewRepresentable {
         var desiredPortalZPriority: Int = 0
         private(set) var lastBoundHostId: ObjectIdentifier?
         private var lastBoundWindowId: ObjectIdentifier?
+        private weak var lastBoundHostedView: GhosttySurfaceScrollView?
 
-        @MainActor func recordBinding(to host: NSView) {
+        @MainActor func recordBinding(of hostedView: GhosttySurfaceScrollView, to host: NSView) {
             lastBoundHostId = ObjectIdentifier(host)
             lastBoundWindowId = host.window.map(ObjectIdentifier.init)
+            lastBoundHostedView = hostedView
         }
 
-        // SwiftUI can update the retiring tree after a workspace tear-off has
-        // already moved its shared scroll view into the destination window.
+        // SwiftUI can update the retiring tree after its shared scroll view
+        // moved on: to the destination window of a workspace tear-off, or to
+        // the view that replaced this one when a split collapsed. Binding
+        // again from here would take the terminal off screen with this tree.
         // A fresh coordinator must still be able to take over the view.
-        @MainActor func wasReplaced(in hostedView: NSView) -> Bool {
+        @MainActor func wasReplaced(in hostedView: GhosttySurfaceScrollView) -> Bool {
             guard let lastBoundWindowId, let owner = hostedView.window else { return false }
-            return lastBoundWindowId != ObjectIdentifier(owner)
+            if lastBoundWindowId != ObjectIdentifier(owner) { return true }
+            guard lastBoundHostedView === hostedView,
+                  let anchor = TerminalWindowPortalRegistry.anchorView(for: hostedView) else { return false }
+            return ObjectIdentifier(anchor) != lastBoundHostId &&
+                anchor.window === owner && anchor.superview != nil
         }
         var lastPaneDropZone: DropZone?
         weak var hostedView: GhosttySurfaceScrollView?
@@ -5680,7 +5688,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                     visibleInUI: coordinator.desiredIsVisibleInUI,
                     zPriority: coordinator.desiredPortalZPriority
                 )
-                coordinator.recordBinding(to: host)
+                coordinator.recordBinding(of: hostedView, to: host)
                 hostedView.setVisibleInUI(coordinator.desiredIsVisibleInUI)
                 hostedView.setActive(coordinator.desiredIsActive)
                 hostedView.setNotificationRing(
@@ -5702,6 +5710,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                 let hostId = ObjectIdentifier(host)
                 let shouldBindNow =
                     coordinator.lastBoundHostId != hostId ||
+                    TerminalWindowPortalRegistry.anchorView(for: hostedView) !== host ||
                     hostedView.superview == nil ||
                     (isVisibleInUI && hostedView.superview?.isHidden == true) ||
                     previousDesiredIsVisibleInUI != isVisibleInUI ||
@@ -5714,7 +5723,7 @@ struct GhosttyTerminalView: NSViewRepresentable {
                         visibleInUI: coordinator.desiredIsVisibleInUI,
                         zPriority: coordinator.desiredPortalZPriority
                     )
-                    coordinator.recordBinding(to: host)
+                    coordinator.recordBinding(of: hostedView, to: host)
                 }
             } else {
                 // Bind is deferred until host moves into a window. Update the
