@@ -560,7 +560,12 @@ final class Workspace: Identifiable {
 #if DEBUG
         dlog("split.entry.release generation=\(splitEntryHoldGeneration)")
 #endif
-        for case let terminal as TerminalPanel in panels.values {
+        let terminals = panels.values.compactMap { $0 as? TerminalPanel }
+        // The portal follows a pane a turn late; see `zoomSlideDidSettle`.
+        if let window = terminals.lazy.compactMap({ $0.hostedView.window }).first {
+            TerminalWindowPortalRegistry.synchronizeAllHostedViewsNow(in: window)
+        }
+        for terminal in terminals {
             terminal.hostedView.releaseTerminalSizeHold()
         }
     }

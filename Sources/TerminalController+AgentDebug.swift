@@ -121,6 +121,25 @@ extension TerminalController {
         ])
     }
 
+    /// Moves a workspace to a new window the way dragging its sidebar row out
+    /// of the window does. A socket cannot start that drag.
+    func v2DebugWorkspaceTearOff(params: [String: Any]) -> V2CallResult {
+        guard let workspaceId = v2UUID(params, "workspace_id") else {
+            return .err(code: "invalid_params", message: "Missing or invalid workspace_id", data: nil)
+        }
+        var result: V2CallResult = .err(code: "unavailable", message: "AppDelegate not available", data: nil)
+        let completed = v2MainExec(timeout: 5) {
+            guard let app = AppDelegate.shared else { return }
+            let outcome = app.tearOffWorkspace(workspaceId: workspaceId, dropPoint: nil)
+            var payload: [String: Any] = ["outcome": outcome.outcome.rawValue]
+            if let reason = outcome.reason { payload["reason"] = reason }
+            if let windowId = outcome.windowId { payload["window_id"] = windowId.uuidString }
+            result = .ok(payload)
+        }
+        if !completed { return .err(code: "timeout", message: "Main thread busy", data: nil) }
+        return result
+    }
+
     /// A divider drag without a pointer: the outermost visible divider of the
     /// asked orientation moves a step at a time with main free in between,
     /// through the path a pointer drag takes, then returns to where it was.

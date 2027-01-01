@@ -683,6 +683,9 @@ struct ContentView: View {
                             workspace: tab,
                             isWorkspaceVisible: isVisible,
                             isWorkspaceInputActive: isInputActive,
+                            windowOwnsWorkspace: { [weak tabManager] in
+                                tabManager?.tabs.contains { $0 === tab } ?? false
+                            },
                             workspacePortalPriority: visualPriority,
                             onThemeRefreshRequest: { reason, eventId, source, payloadHex in
                                 scheduleTitlebarThemeRefreshFromWorkspace(

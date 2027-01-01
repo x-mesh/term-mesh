@@ -38,6 +38,7 @@ struct SelectedWorkspaceContentView: View {
     let workspace: Workspace
     let isWorkspaceVisible: Bool
     let isWorkspaceInputActive: Bool
+    let windowOwnsWorkspace: () -> Bool
     let workspacePortalPriority: Int
     let onThemeRefreshRequest: ((
         _ reason: String,
@@ -53,6 +54,7 @@ struct SelectedWorkspaceContentView: View {
                 workspace: workspace,
                 isWorkspaceVisible: isWorkspaceVisible,
                 isWorkspaceInputActive: isWorkspaceInputActive,
+                windowOwnsWorkspace: windowOwnsWorkspace,
                 workspacePortalPriority: workspacePortalPriority,
                 onThemeRefreshRequest: onThemeRefreshRequest
             )
@@ -61,6 +63,7 @@ struct SelectedWorkspaceContentView: View {
                 workspace: workspace,
                 isWorkspaceVisible: isWorkspaceVisible,
                 isWorkspaceInputActive: isWorkspaceInputActive,
+                windowOwnsWorkspace: windowOwnsWorkspace,
                 workspacePortalPriority: workspacePortalPriority,
                 onThemeRefreshRequest: onThemeRefreshRequest
             )
@@ -78,6 +81,7 @@ private struct PeerMirrorMainContentView: View {
     let workspace: Workspace
     let isWorkspaceVisible: Bool
     let isWorkspaceInputActive: Bool
+    let windowOwnsWorkspace: () -> Bool
     let workspacePortalPriority: Int
     let onThemeRefreshRequest: ((
         _ reason: String,
@@ -91,9 +95,23 @@ private struct PeerMirrorMainContentView: View {
             workspace: workspace,
             isWorkspaceVisible: isWorkspaceVisible,
             isWorkspaceInputActive: isWorkspaceInputActive,
+            windowOwnsWorkspace: windowOwnsWorkspace,
             workspacePortalPriority: workspacePortalPriority,
             onThemeRefreshRequest: onThemeRefreshRequest
         )
+    }
+}
+
+private struct WindowOwnsWorkspaceKey: EnvironmentKey {
+    static let defaultValue: () -> Bool = { true }
+}
+
+extension EnvironmentValues {
+    /// Whether the window drawing this view still has its workspace. False in
+    /// the window a workspace has just left, until that window unmounts it.
+    var windowOwnsWorkspace: () -> Bool {
+        get { self[WindowOwnsWorkspaceKey.self] }
+        set { self[WindowOwnsWorkspaceKey.self] = newValue }
     }
 }
 
@@ -104,6 +122,7 @@ struct WorkspaceContentView: View {
     let workspace: Workspace
     let isWorkspaceVisible: Bool
     let isWorkspaceInputActive: Bool
+    let windowOwnsWorkspace: () -> Bool
     let workspacePortalPriority: Int
     let onThemeRefreshRequest: ((
         _ reason: String,
@@ -123,7 +142,13 @@ struct WorkspaceContentView: View {
 
         // Inactive workspaces are kept alive in a ZStack (for state preservation) but their
         // AppKit-backed views can still intercept drags. Disable drop acceptance for them.
-        let _ = { workspace.bonsplitController.isInteractive = isWorkspaceInputActive }()
+        // A window that just gave the workspace away can evaluate this body once
+        // more before it unmounts. The controller is shared with the window that
+        // took it, so a stale write here would hide every pane over there.
+        let _ = {
+            guard windowOwnsWorkspace() else { return }
+            workspace.bonsplitController.isInteractive = isWorkspaceInputActive
+        }()
 
         // Wire up file drop handling so bonsplit's PaneDragContainerView can forward
         // Finder file drops to the correct terminal panel.
@@ -182,6 +207,7 @@ struct WorkspaceContentView: View {
                     },
                     onTriggerFlash: { workspace.triggerDebugFlash(panelId: panel.id) }
                 )
+                .environment(\.windowOwnsWorkspace, windowOwnsWorkspace)
                 .onTapGesture {
                     workspace.bonsplitController.focusPane(paneId)
                 }

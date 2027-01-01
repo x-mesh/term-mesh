@@ -5591,6 +5591,10 @@ struct GhosttyTerminalView: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         let hostedView = terminalSurface.hostedView
         let coordinator = context.coordinator
+        // The window a workspace left can build a fresh view for it once more.
+        // That view has no binding to compare, and would mark the terminal
+        // hidden while the other window shows it.
+        guard context.environment.windowOwnsWorkspace() else { return }
         guard !coordinator.wasReplaced(in: hostedView) else { return }
 #if DEBUG
         let previousDesiredIsActive = coordinator.desiredIsActive
