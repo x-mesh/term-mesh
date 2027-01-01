@@ -566,9 +566,11 @@ fn input_left_by_the_old_connection_comes_before_the_next_connection_s() {
         host.journal()
             .contains("reading the last input of 1 viewer")
     });
+    // More in all than a PTY holds on any platform.
+    const LINE: usize = 50_000;
     let mut sent = String::new();
     for n in 0..6 {
-        let line = format!("{n}{}\n", "x".repeat(1000));
+        let line = format!("{n}{}\n", "x".repeat(LINE));
         viewer.type_in(&id, line.as_bytes());
         sent.push_str(&line);
     }
@@ -585,7 +587,7 @@ fn input_left_by_the_old_connection_comes_before_the_next_connection_s() {
     assert!(
         typed(&host) == sent,
         "{:?}",
-        typed(&host).replace(&"x".repeat(1000), "..")
+        typed(&host).replace(&"x".repeat(LINE), "..")
     );
 }
 
@@ -613,7 +615,9 @@ fn a_surface_that_refuses_input_does_not_drop_another_s() {
     viewer.type_in(&shell, b"for the shell\n");
     drop(viewer);
     host.wait("the shell's input", || typed(&host) == "for the shell\n");
-    assert!(host.journal().contains("agent input queue full"));
+    host.wait("the agent to refuse input", || {
+        host.journal().contains("agent input queue full")
+    });
 }
 
 /// An unreadable handoff ends the shells and starts the declared one anew under

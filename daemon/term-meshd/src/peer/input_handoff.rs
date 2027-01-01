@@ -15,7 +15,7 @@ use std::time::Duration;
 use peer_proto::v1::{envelope::Payload, input};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
 use super::framing::FrameReader;
 use super::surface::{PtyManager, PtySurface};
@@ -27,6 +27,9 @@ pub(crate) const VIEWERS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_VIEWERS";
 const HOLD_LIMIT: Duration = Duration::from_millis(300);
 /// How long a viewer gets to close its side.
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
+/// Bytes read from one connection that its surfaces have yet to take. Reading
+/// stops there: running out of memory would cost every shell.
+const QUEUE_LIMIT: u32 = 4 * 1024 * 1024;
 /// Linux refuses an `exec` with a longer environment string than 128 KiB, and
 /// that would cost the whole replacement.
 const RECORD_LIMIT: usize = 96 * 1024;
@@ -243,7 +246,9 @@ pub(super) fn drain(manager: &Arc<PtyManager>, carried_on: HashSet<Vec<u8>>) {
             match tokio::time::timeout(DRAIN_LIMIT, drain_one(held, &manager)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => tracing::warn!("viewer's last input: {error}"),
-                Err(_) => tracing::warn!("a viewer of the previous image did not close in time"),
+                Err(_) => {
+                    tracing::warn!("a viewer of the previous image was not read to its end in time")
+                }
             }
         });
     }
@@ -261,6 +266,7 @@ async fn drain_one(held: Held, manager: &PtyManager) -> std::io::Result<()> {
     let _ = writer.shutdown().await;
     let mut frames = FrameReader::with_unread(held.unread);
     let mut queues = HashMap::new();
+    let room = Arc::new(Semaphore::new(QUEUE_LIMIT as usize));
     loop {
         let envelope = match frames.next(&mut reader).await {
             Ok(envelope) => envelope,
@@ -297,14 +303,21 @@ async fn drain_one(held: Held, manager: &PtyManager) -> std::io::Result<()> {
             tokio::spawn(write_queued(surface, queued));
             queues.insert(input.surface_id.clone(), queue);
         }
+        let size = u32::try_from(bytes.len()).map_or(QUEUE_LIMIT, |size| size.min(QUEUE_LIMIT));
+        let Ok(taken) = room.clone().acquire_many_owned(size).await else {
+            return Ok(());
+        };
         let queue = &queues[&input.surface_id];
         UNWRITTEN.send_modify(|unwritten| *unwritten.entry(input.surface_id).or_default() += 1);
-        let _ = queue.send(bytes);
+        let _ = queue.send((bytes, taken));
     }
 }
 
-async fn write_queued(surface: Arc<PtySurface>, mut queued: mpsc::UnboundedReceiver<Vec<u8>>) {
-    while let Some(bytes) = queued.recv().await {
+async fn write_queued(
+    surface: Arc<PtySurface>,
+    mut queued: mpsc::UnboundedReceiver<(Vec<u8>, OwnedSemaphorePermit)>,
+) {
+    while let Some((bytes, _taken)) = queued.recv().await {
         surface.note_interactive_input();
         if let Err(error) = super::connection::write_surface_input(surface.clone(), bytes).await {
             tracing::warn!("viewer's last input: {error}");
