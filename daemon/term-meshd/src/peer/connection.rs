@@ -1787,6 +1787,7 @@ async fn reader_loop(
                     tracing::debug!("input for unattached surface {:?}", input.surface_id);
                     continue;
                 };
+                super::input_handoff::inherited_written(&input.surface_id).await;
                 match input.kind {
                     Some(peer_proto::v1::input::Kind::Keys(keys)) => {
                         // Typing marks this connection as the one driving the
