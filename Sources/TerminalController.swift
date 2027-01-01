@@ -1466,6 +1466,8 @@ class TerminalController {
             return v2Result(id: id, self.v2DebugAgentTranscript(params: params))
         case "debug.agent.render_stats":
             return v2Result(id: id, self.v2DebugAgentRenderStats(params: params))
+        case "debug.workspace.tear_off":
+            return v2Result(id: id, self.v2DebugWorkspaceTearOff(params: params))
         case "debug.pane.divider_drag":
             return v2Result(id: id, self.v2DebugPaneDividerDrag(params: params))
         case "debug.window.drag_resize":
@@ -1910,6 +1912,7 @@ class TerminalController {
             "debug.menu.dump",
             "debug.agent.transcript",
             "debug.agent.render_stats",
+            "debug.workspace.tear_off",
             "debug.pane.divider_drag",
             "debug.window.drag_resize",
             "debug.terminal.renderer_states",
