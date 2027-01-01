@@ -90,6 +90,8 @@ def run(c: termmesh, peer: PeerClient) -> list[str]:
             time.sleep(1)
             c.close_surface(c.list_surfaces(mirror)[-1][1])
             wait("four panes again", lambda: panes() == 4)
+            time.sleep(1.5)
+            before = _insets(c, 4)
             if hidden:
                 c.select_workspace(other)
                 time.sleep(0.5)

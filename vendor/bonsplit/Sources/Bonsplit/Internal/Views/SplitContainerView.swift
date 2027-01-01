@@ -530,13 +530,20 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                             for pane in headerHeldPanes {
                                 pane.heldHeaderWidth = nil
                             }
-                            if holdsContent {
-                                controller.splitEntryHoldEnded(holdId)
-                            }
                             context.coordinator.isAnimating = false
                             // Re-assert exact 0.5 ratio to prevent pixel-rounding drift
                             splitState.dividerPosition = 0.5
                             context.coordinator.lastAppliedPosition = 0.5
+                            // The slide's end was measured when it started. An
+                            // enclosing split sliding at the same time has
+                            // resized this one since, which can leave the
+                            // second pane with no width at all.
+                            if let splitView = context.coordinator.splitView {
+                                context.coordinator.syncPosition(0.5, in: splitView)
+                            }
+                            if holdsContent {
+                                controller.splitEntryHoldEnded(holdId)
+                            }
 #if DEBUG
                             dlog(
                                 "split.entry.complete split=\(splitDebugToken) orientation=\(orientationToken) " +
@@ -825,6 +832,12 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
             if newState.id != splitStateId {
                 splitStateId = newState.id
                 splitState = newState
+                // Its panes are already on screen, so there is no entry to
+                // show. Left set, the slide would play when another window
+                // builds this split, as after a workspace moves there.
+                if newState.animationOrigin != nil {
+                    newState.animationOrigin = nil
+                }
                 lastAppliedPosition = newState.dividerPosition
                 didApplyInitialDividerPosition = false
                 initialDividerApplyAttempts = 0

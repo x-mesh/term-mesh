@@ -1743,4 +1743,26 @@ final class BonsplitTests: XCTestCase {
               y < bitmap.pixelsHigh else { return nil }
         return bitmap.colorAt(x: x, y: y)
     }
+
+    @MainActor
+    func testReusedSplitViewDropsTheEntrySlideOfItsNewState() {
+        func split(_ origin: SplitAnimationOrigin?) -> SplitState {
+            SplitState(
+                orientation: .horizontal,
+                first: .pane(PaneState(tabs: [])),
+                second: .pane(PaneState(tabs: [])),
+                animationOrigin: origin
+            )
+        }
+        let coordinator = SplitContainerView<EmptyView, EmptyView>.Coordinator(
+            splitState: split(nil), minimumPaneWidth: 100, minimumPaneHeight: 100, onGeometryChange: nil
+        )
+        let rebuilt = split(.fromSecond)
+
+        coordinator.update(
+            splitState: rebuilt, minimumPaneWidth: 100, minimumPaneHeight: 100, onGeometryChange: nil
+        )
+
+        XCTAssertNil(rebuilt.animationOrigin)
+    }
 }

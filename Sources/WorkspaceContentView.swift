@@ -102,6 +102,19 @@ private struct PeerMirrorMainContentView: View {
     }
 }
 
+private struct WindowOwnsWorkspaceKey: EnvironmentKey {
+    static let defaultValue: () -> Bool = { true }
+}
+
+extension EnvironmentValues {
+    /// Whether the window drawing this view still has its workspace. False in
+    /// the window a workspace has just left, until that window unmounts it.
+    var windowOwnsWorkspace: () -> Bool {
+        get { self[WindowOwnsWorkspaceKey.self] }
+        set { self[WindowOwnsWorkspaceKey.self] = newValue }
+    }
+}
+
 /// View that renders a Workspace's content using BonsplitView
 struct WorkspaceContentView: View {
     private static let appearanceConfigCache = WorkspaceAppearanceConfigCache()
@@ -194,6 +207,7 @@ struct WorkspaceContentView: View {
                     },
                     onTriggerFlash: { workspace.triggerDebugFlash(panelId: panel.id) }
                 )
+                .environment(\.windowOwnsWorkspace, windowOwnsWorkspace)
                 .onTapGesture {
                     workspace.bonsplitController.focusPane(paneId)
                 }
