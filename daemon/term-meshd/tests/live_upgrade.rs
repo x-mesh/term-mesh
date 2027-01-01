@@ -548,6 +548,78 @@ fn input_typed_all_through_a_replacement_arrives_once_and_in_order() {
     assert_eq!(typed(&host), sent);
 }
 
+/// A shell that is not reading yet holds up what the old connection left. The
+/// viewer has closed it, so none of that may be given up, and what is typed on
+/// the next connection has to wait behind it.
+#[test]
+fn input_left_by_the_old_connection_comes_before_the_next_connection_s() {
+    let host = Host::start(&[(
+        "TERMMESH_PEER_SURFACES",
+        "shell=sh -c 'stty raw -echo; echo emit-done; \
+         until [ -e $HOME/go ]; do sleep 0.05; done; exec cat > $HOME/typed'",
+    )]);
+    let id = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the new image", || {
+        host.journal()
+            .contains("reading the last input of 1 viewer")
+    });
+    // More in all than a PTY holds on any platform.
+    const LINE: usize = 50_000;
+    let mut sent = String::new();
+    for n in 0..6 {
+        let line = format!("{n}{}\n", "x".repeat(LINE));
+        viewer.type_in(&id, line.as_bytes());
+        sent.push_str(&line);
+    }
+    drop(viewer);
+
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    viewer.type_in(&id, b"next\n");
+    sent.push_str("next\n");
+    // Longer than the new image waits for a viewer to close.
+    std::thread::sleep(Duration::from_millis(5500));
+    std::fs::write(host.root.join("go"), "").expect("let the shell read");
+    host.wait("every line", || typed(&host).len() >= sent.len());
+    assert!(
+        typed(&host) == sent,
+        "{:?}",
+        typed(&host).replace(&"x".repeat(LINE), "..")
+    );
+}
+
+/// An agent that takes no more input must not cost the shell on the same
+/// connection its own.
+#[test]
+fn a_surface_that_refuses_input_does_not_drop_another_s() {
+    let host = Host::start(&[TYPED_INTO]);
+    let shell = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    let agent = viewer.ensure_agent(&host.root, "echo ready; exec sleep 600");
+    viewer.attach(&agent, 0);
+    viewer.read_until(&agent, b"ready\n");
+    viewer.attach(&shell, 0);
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the new image", || {
+        host.journal()
+            .contains("reading the last input of 1 viewer")
+    });
+    // The first fills the agent's stdin, and the rest more than its queue.
+    viewer.type_in(&agent, &[b'x'; 128 * 1024]);
+    for _ in 0..20 {
+        viewer.type_in(&agent, b"x\n");
+    }
+    viewer.type_in(&shell, b"for the shell\n");
+    drop(viewer);
+    host.wait("the shell's input", || typed(&host) == "for the shell\n");
+    host.wait("the agent to refuse input", || {
+        host.journal().contains("agent input queue full")
+    });
+}
+
 /// An unreadable handoff ends the shells and starts the declared one anew under
 /// the same id. What was typed for the old shell must not run in it.
 #[test]
