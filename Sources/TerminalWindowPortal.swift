@@ -1785,6 +1785,10 @@ final class WindowTerminalPortal: NSObject {
         hostedByAnchorId = hostedByAnchorId.filter { validAnchorIds.contains($0.key) }
     }
 
+    func anchorView(forHostedId hostedId: ObjectIdentifier) -> NSView? {
+        entriesByHostedId[hostedId]?.anchorView
+    }
+
     func hostedIds() -> Set<ObjectIdentifier> {
         Set(entriesByHostedId.keys)
     }
@@ -1964,6 +1968,13 @@ enum TerminalWindowPortalRegistry {
         let hostedId = ObjectIdentifier(hostedView)
         guard let windowId = hostedToWindowId.removeValue(forKey: hostedId) else { return }
         portalsByWindowId[windowId]?.detachHostedView(withId: hostedId)
+    }
+
+    /// The view the terminal is laid out over now, whichever host bound it last.
+    static func anchorView(for hostedView: GhosttySurfaceScrollView) -> NSView? {
+        let hostedId = ObjectIdentifier(hostedView)
+        guard let windowId = hostedToWindowId[hostedId] else { return nil }
+        return portalsByWindowId[windowId]?.anchorView(forHostedId: hostedId)
     }
 
     static func hideHostedView(_ hostedView: GhosttySurfaceScrollView) {
