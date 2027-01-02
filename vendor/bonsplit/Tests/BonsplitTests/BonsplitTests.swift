@@ -946,6 +946,118 @@ final class BonsplitTests: XCTestCase {
     }
 
     @MainActor
+    func testNestedSplitFollowsADividerChangedTogetherWithItsParents() throws {
+        // The short pauses split again while the last split is still sliding in.
+        for (animated, pause) in [(true, 0.6), (false, 0.6), (true, 0.05), (true, 0)] {
+            let controller = BonsplitController()
+            controller.configuration.appearance.enableAnimations = animated
+            let first = try XCTUnwrap(controller.focusedPaneId)
+            let probe = ZoomMountProbe()
+            let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
+                ZoomMountContent(probe: probe, pane: pane)
+            } emptyPane: { pane in
+                ZoomMountContent(probe: probe, pane: pane)
+            })
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1240, height: 600),
+                styleMask: [.titled], backing: .buffered, defer: false
+            )
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+
+            func settle() {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+                host.layoutSubtreeIfNeeded()
+            }
+            /// Gives every column the same width and returns how many there are.
+            @discardableResult
+            func equalize(_ node: SplitNode) -> Int {
+                guard case .split(let split) = node else { return 1 }
+                let columns = (equalize(split.first), equalize(split.second))
+                XCTAssertTrue(controller.setDividerPosition(
+                    CGFloat(columns.0) / CGFloat(columns.0 + columns.1), forSplit: split.id
+                ))
+                return columns.0 + columns.1
+            }
+            func split(_ pane: PaneID, insertFirst: Bool) throws -> PaneID {
+                let added = try XCTUnwrap(controller.splitPane(
+                    pane, orientation: .horizontal, withTab: Bonsplit.Tab(title: "t"), insertFirst: insertFirst
+                ))
+                equalize(controller.internalController.rootNode)
+                if pause > 0 {
+                    host.layoutSubtreeIfNeeded()
+                    RunLoop.current.run(until: Date().addingTimeInterval(pause))
+                }
+                return added
+            }
+            settle()
+
+            let second = try split(first, insertFirst: false)
+            _ = try split(second, insertFirst: false)
+            _ = try split(second, insertFirst: true)
+            settle()
+
+            let widths = controller.internalController.rootNode.allPanes.compactMap { probe.views[$0.id]?.bounds.width }
+            XCTAssertEqual(widths.count, 4)
+            XCTAssertGreaterThan(try XCTUnwrap(widths.min()), 200, "animated=\(animated) pause=\(pause) widths=\(widths)")
+            // The two columns of the inner split also give up its divider.
+            for width in widths {
+                XCTAssertEqual(width, widths[0], accuracy: 2 * BonsplitCardMetrics.gap, "animated=\(animated) pause=\(pause) widths=\(widths)")
+            }
+        }
+    }
+
+    @MainActor
+    func testSlideThatOutlivesItsSplitEndsAtTheRemainingSplitsRatio() throws {
+        let controller = BonsplitController()
+        controller.configuration.appearance.enableAnimations = true
+        let first = try XCTUnwrap(controller.focusedPaneId)
+        let probe = ZoomMountProbe()
+        let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        } emptyPane: { pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func settle(_ seconds: TimeInterval) {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+            host.layoutSubtreeIfNeeded()
+        }
+        settle(0.3)
+
+        let second = try XCTUnwrap(controller.splitPane(first, orientation: .horizontal, withTab: Bonsplit.Tab(title: "t")))
+        let third = try XCTUnwrap(controller.splitPane(second, orientation: .horizontal, withTab: Bonsplit.Tab(title: "t")))
+        guard case .split(let outer) = controller.internalController.rootNode,
+              case .split(let inner) = outer.second else { return XCTFail("expected nested splits") }
+        XCTAssertTrue(controller.setDividerPosition(0.3, forSplit: outer.id))
+        XCTAssertTrue(controller.setDividerPosition(0.7, forSplit: inner.id))
+        settle(0.05)
+
+        // The inner split takes over the view that still slides for the outer one.
+        XCTAssertTrue(controller.closePane(first))
+        settle(0.8)
+
+        // Measured on the view on screen: `second` was mounted again when it moved.
+        let content = try XCTUnwrap(probe.views[third])
+        XCTAssertNotNil(content.window)
+        var ancestor = content.superview
+        while let view = ancestor, !(view is NSSplitView) { ancestor = view.superview }
+        let widths = try XCTUnwrap(ancestor as? NSSplitView).arrangedSubviews.map(\.frame.width)
+        XCTAssertEqual(widths.count, 2)
+        XCTAssertEqual(widths[0] / (widths[0] + widths[1]), 0.7, accuracy: 0.01, "widths=\(widths)")
+    }
+
+    @MainActor
     func testPaneZoomDuringSplitEntryAnimationKeepsSiblingHidden() throws {
         let controller = BonsplitController()
         controller.configuration.appearance.enableAnimations = true
