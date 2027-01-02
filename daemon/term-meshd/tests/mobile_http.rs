@@ -131,12 +131,16 @@ impl FakeApp {
         self.calls.lock().unwrap().clone()
     }
 
-    /// Keys, texts and turns in the order they reached the pane.
+    /// Keys, texts and turns in the order they reached the pane, each with the
+    /// kind of call that carried it: the app refuses a key sent as text.
     fn inputs(&self) -> Vec<String> {
         self.calls()
             .iter()
-            .filter_map(|(_, params)| params["text"].as_str().or(params["key"].as_str()))
-            .map(str::to_string)
+            .filter_map(|(method, params)| {
+                let input = params["text"].as_str().or(params["key"].as_str())?;
+                let kind = method.strip_prefix("surface.send_").unwrap_or(method);
+                Some(format!("{kind} {input}"))
+            })
             .collect()
     }
 
@@ -3352,7 +3356,7 @@ async fn a_menu_is_driven_to_its_end_after_the_connection_dropped() {
                 claude_model_menu(1),
                 composer(),
             ],
-            vec!["/model", "down", "down", "escape"],
+            vec!["turn /model", "key down", "key down", "key escape"],
         ),
         (
             "POST",
@@ -3364,14 +3368,14 @@ async fn a_menu_is_driven_to_its_end_after_the_connection_dropped() {
                 claude_model_menu(2),
                 after("Set model to Sonnet 5 for this session only"),
             ],
-            vec!["/model", "down", "s"],
+            vec!["turn /model", "key down", "text s"],
         ),
         (
             "GET",
             "effort",
             None,
             vec![composer(), claude_effort_slider(4), composer()],
-            vec!["/effort", "escape"],
+            vec!["turn /effort", "key escape"],
         ),
         (
             "POST",
@@ -3383,7 +3387,7 @@ async fn a_menu_is_driven_to_its_end_after_the_connection_dropped() {
                 claude_effort_slider(14),
                 after("Set effort level to medium (this session only)"),
             ],
-            vec!["/effort", "right", "s"],
+            vec!["turn /effort", "key right", "text s"],
         ),
         (
             "POST",
@@ -3395,14 +3399,14 @@ async fn a_menu_is_driven_to_its_end_after_the_connection_dropped() {
                 include_str!("fixtures/ask_user_question/s2_review_full.txt").to_string(),
                 include_str!("fixtures/ask_user_question/s2_after_submit.txt").to_string(),
             ],
-            vec!["2", "2", "1"],
+            vec!["text 2", "text 2", "text 1"],
         ),
         (
             "POST",
             "prompt",
             Some(json!({ "fingerprint": approval, "index": 1 })),
             vec![CODEX_APPROVAL_SCREEN.to_string(), composer()],
-            vec!["1"],
+            vec!["text 1"],
         ),
     ];
     let mut failures = Vec::new();
@@ -3472,11 +3476,12 @@ async fn a_menu_is_driven_to_its_end_after_the_connection_dropped() {
         let answered = !route.starts_with("questions")
             || get(&h, &format!("/api/targets/{surface}/questions"))
                 .await
-                .json()["question"]
-                .is_null();
+                .json()
+                .get("question")
+                == Some(&Value::Null);
         if !refused
             || !released
-            || probe.as_deref() != Some("tab")
+            || probe.as_deref() != Some("key tab")
             || inputs != expected
             || !answered
         {
