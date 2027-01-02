@@ -210,6 +210,9 @@ impl Peer {
     fn connect(host: &Host) -> Self {
         let stream = UnixStream::connect(host.root.join("tm-peer.sock")).expect("peer socket");
         stream.set_read_timeout(Some(BUDGET)).expect("read timeout");
+        stream
+            .set_write_timeout(Some(BUDGET))
+            .expect("write timeout");
         let mut peer = Self { stream, seq: 0 };
         peer.send(Payload::Hello(Hello {
             protocol_version: "1.0.0".into(),
@@ -589,6 +592,94 @@ fn input_left_by_the_old_connection_comes_before_the_next_connection_s() {
         "{:?}",
         typed(&host).replace(&"x".repeat(LINE), "..")
     );
+}
+
+/// A shell that reads nothing until `$HOME/go` exists, then copies its input.
+const READS_LATE: (&str, &str) = (
+    "TERMMESH_PEER_SURFACES",
+    "shell=sh -c 'stty raw -echo; echo emit-done; \
+     until [ -e $HOME/go ]; do sleep 0.05; done; exec cat > $HOME/typed'",
+);
+
+/// Types more than a PTY holds on any platform, then a little more.
+fn type_past_a_full_pty(viewer: &mut Peer, id: &[u8], name: char, sent: &mut String) {
+    for text in [name.to_string().repeat(200_000), format!("<{name}>")] {
+        viewer.type_in(id, text.as_bytes());
+        sent.push_str(&text);
+    }
+}
+
+fn assert_typed(host: &Host, sent: &str) {
+    std::fs::write(host.root.join("go"), "").expect("let the shell read");
+    host.wait("all input", || typed(host).len() >= sent.len());
+    // One more look: input that arrives twice comes after the rest.
+    std::thread::sleep(Duration::from_millis(200));
+    let got = typed(host);
+    let runs = |text: &str| {
+        let mut runs: Vec<(char, usize)> = Vec::new();
+        for c in text.chars() {
+            match runs.last_mut() {
+                Some((last, count)) if *last == c => *count += 1,
+                _ => runs.push((c, 1)),
+            }
+        }
+        runs
+    };
+    assert!(
+        got == sent,
+        "got {:?}\nsent {:?}",
+        &runs(&got)[..runs(&got).len().min(40)],
+        runs(sent)
+    );
+}
+
+#[test]
+fn input_of_a_connection_that_ended_is_not_mixed_with_the_next_one_s() {
+    let host = Host::start(&[READS_LATE]);
+    let id = surface_id(&host.finished());
+    let mut sent = String::new();
+    for name in ['a', 'b', 'c'] {
+        let mut viewer = Peer::connect(&host);
+        viewer.attach(&id, 0);
+        type_past_a_full_pty(&mut viewer, &id, name, &mut sent);
+    }
+    assert_typed(&host, &sent);
+}
+
+#[test]
+fn input_the_shell_has_not_read_crosses_two_replacements() {
+    let host = Host::start(&[READS_LATE]);
+    let id = surface_id(&host.finished());
+    let mut sent = String::new();
+    for (name, round) in [('a', 1), ('b', 2)] {
+        let mut viewer = Peer::connect(&host);
+        viewer.attach(&id, 0);
+        type_past_a_full_pty(&mut viewer, &id, name, &mut sent);
+        assert_eq!(host.replace_with(OWN_BINARY), None);
+        host.wait("the new image", || {
+            host.journal().matches("reading the last input of").count() == round
+        });
+    }
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    type_past_a_full_pty(&mut viewer, &id, 'c', &mut sent);
+    assert_typed(&host, &sent);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn input_the_shell_has_not_read_survives_a_replacement_that_failed() {
+    let host = Host::start(&[READS_LATE, ("TERMMESH_HANDOFF_FAIL_EXEC", "1")]);
+    let id = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    let mut sent = String::new();
+    for name in ['a', 'b'] {
+        type_past_a_full_pty(&mut viewer, &id, name, &mut sent);
+        assert!(host.replace_with(OWN_BINARY).expect("a reply")["error"].is_object());
+    }
+    type_past_a_full_pty(&mut viewer, &id, 'c', &mut sent);
+    assert_typed(&host, &sent);
 }
 
 /// An agent that takes no more input must not cost the shell on the same

@@ -7,7 +7,7 @@
 //! more output comes and reads its input until the viewer closes: only the
 //! sending side can say which byte was the last.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -15,10 +15,10 @@ use std::time::Duration;
 use peer_proto::v1::{envelope::Payload, input};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::watch;
 
 use super::framing::FrameReader;
-use super::surface::{PtyManager, PtySurface};
+use super::surface::PtyManager;
 
 pub(crate) const VIEWERS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_VIEWERS";
 
@@ -27,9 +27,6 @@ pub(crate) const VIEWERS_ENV: &str = "TERMMESH_DAEMON_HANDOFF_VIEWERS";
 const HOLD_LIMIT: Duration = Duration::from_millis(300);
 /// How long a viewer gets to close its side.
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
-/// Bytes read from one connection that its surfaces have yet to take. Reading
-/// stops there: running out of memory would cost every shell.
-const QUEUE_LIMIT: u32 = 4 * 1024 * 1024;
 /// Linux refuses an `exec` with a longer environment string than 128 KiB, and
 /// that would cost the whole replacement.
 const RECORD_LIMIT: usize = 96 * 1024;
@@ -52,9 +49,6 @@ type Slot = Mutex<Option<Held>>;
 static HOLDING: std::sync::LazyLock<watch::Sender<bool>> =
     std::sync::LazyLock::new(|| watch::channel(false).0);
 static SLOTS: Mutex<Vec<Weak<Slot>>> = Mutex::new(Vec::new());
-/// How many inputs read from inherited connections each surface has yet to take.
-static UNWRITTEN: std::sync::LazyLock<watch::Sender<HashMap<Vec<u8>, usize>>> =
-    std::sync::LazyLock::new(|| watch::channel(HashMap::new()).0);
 static INHERITED: Mutex<Vec<(Held, i32)>> = Mutex::new(Vec::new());
 
 /// One connection's side of the hold.
@@ -254,9 +248,7 @@ pub(super) fn drain(manager: &Arc<PtyManager>, carried_on: HashSet<Vec<u8>>) {
     }
 }
 
-/// Read one inherited connection to its end. Writing is left to a task for
-/// each surface, so that one which takes no input holds up neither the reading
-/// nor the other surfaces.
+/// Read one inherited connection to its end.
 async fn drain_one(held: Held, manager: &PtyManager) -> std::io::Result<()> {
     let stream = std::os::unix::net::UnixStream::from(held.socket);
     stream.set_nonblocking(true)?;
@@ -265,8 +257,6 @@ async fn drain_one(held: Held, manager: &PtyManager) -> std::io::Result<()> {
     // again. An error means that it has closed already; its input is still here.
     let _ = writer.shutdown().await;
     let mut frames = FrameReader::with_unread(held.unread);
-    let mut queues = HashMap::new();
-    let room = Arc::new(Semaphore::new(QUEUE_LIMIT as usize));
     loop {
         let envelope = match frames.next(&mut reader).await {
             Ok(envelope) => envelope,
@@ -291,54 +281,19 @@ async fn drain_one(held: Held, manager: &PtyManager) -> std::io::Result<()> {
             Some(input::Kind::Paste(paste)) => paste.text,
             _ => continue,
         };
-        if !queues.contains_key(&input.surface_id) {
-            let Some(surface) = manager
-                .list()
-                .into_iter()
-                .find(|surface| surface.surface_id == input.surface_id)
-            else {
-                continue;
-            };
-            let (queue, queued) = mpsc::unbounded_channel();
-            tokio::spawn(write_queued(surface, queued));
-            queues.insert(input.surface_id.clone(), queue);
-        }
-        let size = u32::try_from(bytes.len()).map_or(QUEUE_LIMIT, |size| size.min(QUEUE_LIMIT));
-        let Ok(taken) = room.clone().acquire_many_owned(size).await else {
-            return Ok(());
+        let Some(surface) = manager
+            .list()
+            .into_iter()
+            .find(|surface| surface.surface_id == input.surface_id)
+        else {
+            continue;
         };
-        let queue = &queues[&input.surface_id];
-        UNWRITTEN.send_modify(|unwritten| *unwritten.entry(input.surface_id).or_default() += 1);
-        let _ = queue.send((bytes, taken));
-    }
-}
-
-async fn write_queued(
-    surface: Arc<PtySurface>,
-    mut queued: mpsc::UnboundedReceiver<(Vec<u8>, OwnedSemaphorePermit)>,
-) {
-    while let Some((bytes, _taken)) = queued.recv().await {
         surface.note_interactive_input();
-        if let Err(error) = super::connection::write_surface_input(surface.clone(), bytes).await {
-            tracing::warn!("viewer's last input: {error}");
-        }
-        UNWRITTEN.send_modify(|unwritten| {
-            if let Some(count) = unwritten.get_mut(&surface.surface_id) {
-                *count -= 1;
-                if *count == 0 {
-                    unwritten.remove(&surface.surface_id);
-                }
+        surface.send_input(bytes, |written| {
+            if let Err(error) = written {
+                tracing::warn!("viewer's last input: {error}");
             }
         });
+        surface.has_input_room().await;
     }
-}
-
-/// Resolves once the surface has no input left from an inherited connection.
-/// What a viewer types after it reconnects must not overtake what it typed
-/// before.
-pub(super) async fn inherited_written(surface_id: &[u8]) {
-    let _ = UNWRITTEN
-        .subscribe()
-        .wait_for(|unwritten| !unwritten.contains_key(surface_id))
-        .await;
 }

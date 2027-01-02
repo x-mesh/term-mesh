@@ -304,7 +304,7 @@ pub fn check_file(path: &Path) -> Result<String, String> {
     crate::peer::surface::init_screen_engine_from_env()?;
     PtyManager::check_handoff(&handoff.manager)?;
     Ok(format!(
-        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) viewer-input-v1 control-listener-v1",
+        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) viewer-input-v1 unwritten-input-v1 control-listener-v1",
         handoff::CHECK_OK,
         version,
         handoff.manager.surfaces.len(),
@@ -446,6 +446,7 @@ fn changed_since_check(binary: &Path, checked: &FileIdentity) -> Option<String> 
 struct Supports {
     control_listener: bool,
     viewer_input: bool,
+    unwritten_input: bool,
 }
 
 async fn check_with(binary: &Path, file: &Path) -> Result<Supports, String> {
@@ -469,6 +470,7 @@ async fn check_with(binary: &Path, file: &Path) -> Result<Supports, String> {
             // Last on the line: an older image looks for it there.
             control_listener: line.ends_with(" control-listener-v1"),
             viewer_input: line.contains(" viewer-input-v1"),
+            unwritten_input: line.contains(" unwritten-input-v1"),
         });
     }
     let said = if output.status.success() {
@@ -682,7 +684,7 @@ pub async fn replace_image(
     // A surface removed from here on keeps its PTY open, so the number in the
     // handoff cannot come to name something else before the `exec`.
     let _surfaces = host.pty.list();
-    let handoff = match host.park_for_handoff().await {
+    let mut handoff = match host.park_for_handoff().await {
         Ok(handoff) => handoff,
         Err(refusal) => return refusal.to_string(),
     };
@@ -691,11 +693,23 @@ pub async fn replace_image(
         tracing::warn!("E2E handoff hold: waiting {hold:?} with surface admission closed");
         tokio::time::sleep(hold).await;
     }
+    // First, or a connection whose shell takes no input would not stop in time.
+    host.pty.park_input();
     let viewers = if supports.viewer_input {
         Some(input_handoff::hold().await)
     } else {
         None
     };
+    let unwritten = host.pty.unwritten_input();
+    if supports.unwritten_input {
+        handoff.manager.unwritten_input = unwritten;
+    } else if !unwritten.is_empty() {
+        tracing::warn!(
+            "{} does not take over input that {} shell(s) have not read; it is lost",
+            binary.display(),
+            unwritten.len()
+        );
+    }
     let fds = handoff.manager.fds();
     let stopped_at = std::time::Instant::now();
     let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
