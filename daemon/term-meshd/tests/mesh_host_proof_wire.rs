@@ -180,8 +180,12 @@ async fn start_fixture(root: &Path) -> (Fixture, std::path::PathBuf, std::path::
             .spawn()
             .unwrap(),
     );
-    while !control.exists() || !peer.exists() {
-        sleep(Duration::from_millis(20)).await;
+    // A bound socket has a path before it listens, so only a connection that
+    // succeeds says that the daemon is up.
+    for socket in [&control, &peer] {
+        while UnixStream::connect(socket).await.is_err() {
+            sleep(Duration::from_millis(20)).await;
+        }
     }
     (_daemon, control, peer)
 }
