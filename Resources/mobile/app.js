@@ -625,7 +625,7 @@
   function hasTranscript(t) { return t.agent_cli === 'claude' || t.agent_cli === 'codex'; }
   function storedMode(t) {
     if (!t) { return 'terminal'; }
-    var saved = window.localStorage.getItem('term-mesh-view:' + t.surface_id);
+    var saved = readText('term-mesh-view:' + t.surface_id);
     if (saved === 'chat' && t.chat_capable) { return 'chat'; }
     if (saved === 'terminal') { return 'terminal'; }
     // A shell mirrored from a daemon can carry a transcript once a CLI runs in
@@ -637,7 +637,7 @@
     var t = state.selected;
     if (!t || (mode === 'chat' && !t.chat_capable && !isAgent(t))) { return; }
     state.mode = mode;
-    window.localStorage.setItem('term-mesh-view:' + t.surface_id, state.mode);
+    writeText('term-mesh-view:' + t.surface_id, state.mode);
     selectTarget(t, false);
     refreshScreen();
     refreshChat();
@@ -807,6 +807,18 @@
     catch (err) { return fallback; }
   }
 
+  // A browser with its storage full or blocked throws on access. What is kept
+  // there is a convenience, so a pane must still open without it.
+  function readText(key) {
+    try { return window.localStorage.getItem(key); }
+    catch (err) { console.warn('term-mesh: cannot read ' + key, err); return null; }
+  }
+
+  function writeText(key, value) {
+    try { window.localStorage.setItem(key, value); }
+    catch (err) { console.warn('term-mesh: cannot save ' + key, err); }
+  }
+
   function setPath(path, replace) {
     if (!window.history) { return; }
     if (replace && window.history.replaceState) { window.history.replaceState(null, '', path); }
@@ -820,14 +832,14 @@
     var seen = readStore('term-mesh-seen', {});
     if (seen[t.surface_id] === t.attention.id) { return; }
     seen[t.surface_id] = t.attention.id;
-    window.localStorage.setItem('term-mesh-seen', JSON.stringify(seen));
+    writeText('term-mesh-seen', JSON.stringify(seen));
   }
 
   function openTarget(t) {
     state.pickerScroll = el.pickerList.scrollTop;
     var recent = readStore('term-mesh-recent', []).filter(function (id) { return id !== t.surface_id; });
     recent.unshift(t.surface_id);
-    window.localStorage.setItem('term-mesh-recent', JSON.stringify(recent.slice(0, 10)));
+    writeText('term-mesh-recent', JSON.stringify(recent.slice(0, 10)));
     markSeen(t);
     state.openId = t.surface_id;
     state.enteredFromList = true;
@@ -1737,10 +1749,22 @@
     var prev = null;
     el.chatList.classList.toggle('empty', items.length === 0);
     el.chatList.setAttribute('data-empty', items.length ? '' : tr('No conversation yet'));
+    function entryId(e) { return e.id || (e.kind + ':' + (e.text || e.headline || '')); }
     items.forEach(function (e) {
-      var id = e.id || (e.kind + ':' + (e.text || e.headline || ''));
-      seen[id] = true;
+      seen[entryId(e)] = true;
       if (e.kind === 'activity') { e.tools.forEach(function (t) { seenTools[t.id] = true; }); }
+    });
+    // Before the rest is placed, so that the entries that stay need no move.
+    Object.keys(state.chatNodes).forEach(function (id) {
+      if (!seen[id]) {
+        var gone = state.chatNodes[id].node;
+        if (gone.parentNode === el.chatList) { el.chatList.removeChild(gone); }
+        delete state.chatNodes[id];
+      }
+    });
+    var placed = {};
+    items.forEach(function (e) {
+      var id = entryId(e);
       var key = JSON.stringify(e);
       var cached = state.chatNodes[id];
       var node;
@@ -1751,22 +1775,16 @@
         if (cached) {
           if (cached.node.open) { node.open = true; }
           el.chatList.replaceChild(node, cached.node);
-        } else if (prev && prev.nextSibling) {
-          el.chatList.insertBefore(node, prev.nextSibling);
-        } else {
-          el.chatList.appendChild(node);
+          if (prev === cached.node) { prev = node; }
         }
         state.chatNodes[id] = { node: node, key: key };
         grew = true;
       }
+      if (placed[id]) { return; }
+      placed[id] = true;
+      var next = prev ? prev.nextSibling : el.chatList.firstChild;
+      if (node !== next) { el.chatList.insertBefore(node, next); }
       prev = node;
-    });
-    Object.keys(state.chatNodes).forEach(function (id) {
-      if (!seen[id]) {
-        var gone = state.chatNodes[id].node;
-        if (gone.parentNode === el.chatList) { el.chatList.removeChild(gone); }
-        delete state.chatNodes[id];
-      }
     });
     Object.keys(state.toolNodes).forEach(function (id) {
       if (!seenTools[id]) { delete state.toolNodes[id]; }
