@@ -533,15 +533,25 @@ pub fn router(state: SharedState) -> Router {
         .route("/api/health", get(health_handler))
         .route("/api/targets", get(targets_handler))
         .route("/api/targets/{surface_id}/commands", get(commands_handler))
-        .route("/api/targets/{surface_id}/models", get(models_handler))
-        .route("/api/targets/{surface_id}/model", post(model_handler))
+        .route(
+            "/api/targets/{surface_id}/models",
+            get(models_handler).layer(middleware::from_fn(outlive_connection)),
+        )
+        .route(
+            "/api/targets/{surface_id}/model",
+            post(model_handler).layer(middleware::from_fn(outlive_connection)),
+        )
         .route(
             "/api/targets/{surface_id}/effort",
-            get(effort_handler).post(effort_set_handler),
+            get(effort_handler)
+                .post(effort_set_handler)
+                .layer(middleware::from_fn(outlive_connection)),
         )
         .route(
             "/api/targets/{surface_id}/prompt",
-            get(prompt_handler).post(prompt_answer_handler),
+            post(prompt_answer_handler)
+                .layer(middleware::from_fn(outlive_connection))
+                .get(prompt_handler),
         )
         .route(
             "/api/targets/{surface_id}/questions",
@@ -549,7 +559,7 @@ pub fn router(state: SharedState) -> Router {
         )
         .route(
             "/api/targets/{surface_id}/questions/{question_id}/answer",
-            post(question_answer_handler),
+            post(question_answer_handler).layer(middleware::from_fn(outlive_connection)),
         )
         .route("/api/targets/{surface_id}/screen", get(screen_handler))
         .route("/api/targets/{surface_id}/requests", get(requests_handler))
@@ -722,6 +732,27 @@ impl IntoResponse for ApiError {
 }
 
 type ApiResult = Result<Response, ApiError>;
+
+/// A task of its own: a handler is dropped when the phone's connection ends. A
+/// send would then never be marked as done or failed, and a terminal menu would
+/// stay open for the next message to land in.
+async fn detached(
+    work: impl std::future::Future<Output = ApiResult> + Send + 'static,
+) -> ApiResult {
+    tokio::spawn(work).await.unwrap_or_else(|error| {
+        Err(ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            format!("request ended early: {error}"),
+        ))
+    })
+}
+
+/// For the routes that drive a terminal menu key by key. The pane's model lock
+/// belongs to the handler, so a retry is refused until the keys are done.
+async fn outlive_connection(req: Request<Body>, next: Next) -> ApiResult {
+    detached(async move { Ok(next.run(req).await) }).await
+}
 
 // ── static page ─────────────────────────────────────────────────────────
 
@@ -4542,8 +4573,6 @@ async fn mesh_text_handler(
     submit_text_detached(state, surface_id, caller, body, true).await
 }
 
-/// A task of its own: this handler is dropped when the phone's connection ends,
-/// and the send would then never be marked as done or failed.
 async fn submit_text_detached(
     state: SharedState,
     surface_id: String,
@@ -4551,16 +4580,7 @@ async fn submit_text_detached(
     body: TextBody,
     mesh: bool,
 ) -> Response {
-    let result = tokio::spawn(submit_text(state, surface_id, caller, body, mesh))
-        .await
-        .unwrap_or_else(|error| {
-            Err(ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                format!("submission ended early: {error}"),
-            ))
-        });
-    text_http_response(result)
+    text_http_response(detached(submit_text(state, surface_id, caller, body, mesh)).await)
 }
 
 /// The app makes a send with a `once_id` once. This daemon's own record of it

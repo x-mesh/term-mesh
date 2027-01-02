@@ -20,7 +20,7 @@ use http_mobile::{
 };
 use remote::{EnableSpec, KeysPolicy, SharedRegistry, TargetKind};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,9 @@ struct FakeApp {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     script: Script,
     answers_after: Arc<Mutex<std::time::Duration>>,
+    /// What `surface.read_text` shows. Each input moves on to the next screen,
+    /// and the last one stays.
+    screens: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl FakeApp {
@@ -51,6 +54,8 @@ impl FakeApp {
         let (calls_bg, script_bg) = (calls.clone(), script.clone());
         let answers_after: Arc<Mutex<std::time::Duration>> = Arc::default();
         let answers_after_bg = answers_after.clone();
+        let screens: Arc<Mutex<VecDeque<String>>> = Arc::default();
+        let screens_bg = screens.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -58,6 +63,7 @@ impl FakeApp {
                 };
                 let calls = calls_bg.clone();
                 let script = script_bg.clone();
+                let screens = screens_bg.clone();
                 let answers_after = *answers_after_bg.lock().unwrap();
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
@@ -69,7 +75,22 @@ impl FakeApp {
                     let method = req["method"].as_str().unwrap().to_string();
                     let params = req["params"].clone();
                     calls.lock().unwrap().push((method.clone(), params));
-                    let reply = match script.lock().unwrap().get(&method).cloned() {
+                    let scripted = {
+                        let mut screens = screens.lock().unwrap();
+                        match screens.front().cloned() {
+                            Some(text) if method == "surface.read_text" => {
+                                Some(Ok(json!({ "text": text })))
+                            }
+                            Some(_) => {
+                                if screens.len() > 1 {
+                                    screens.pop_front();
+                                }
+                                Some(Ok(json!({ "submitted": true })))
+                            }
+                            None => script.lock().unwrap().get(&method).cloned(),
+                        }
+                    };
+                    let reply = match scripted {
                         Some(Ok(result)) => json!({ "id": req["id"], "result": result }),
                         Some(Err((code, message))) => {
                             json!({ "id": req["id"], "error": { "code": code, "message": message } })
@@ -88,6 +109,7 @@ impl FakeApp {
             calls,
             script,
             answers_after,
+            screens,
         }
     }
 
@@ -107,6 +129,15 @@ impl FakeApp {
 
     fn calls(&self) -> Vec<(String, Value)> {
         self.calls.lock().unwrap().clone()
+    }
+
+    /// Keys, texts and turns in the order they reached the pane.
+    fn inputs(&self) -> Vec<String> {
+        self.calls()
+            .iter()
+            .filter_map(|(_, params)| params["text"].as_str().or(params["key"].as_str()))
+            .map(str::to_string)
+            .collect()
     }
 
     fn path_str(&self) -> String {
@@ -3017,6 +3048,17 @@ const CODEX_APPROVAL_SCREEN: &str = "• Running touch c.txt
   Press enter to confirm or esc to cancel";
 
 fn write_claude_question(surface: &str, id: &str, fingerprint: &str, state: &str) {
+    write_question_record(
+        surface,
+        id,
+        &json!({
+            "id": id, "fingerprint": fingerprint, "surface_id": surface, "state": state,
+            "questions": [{"question": "Choose a deploy", "options": [{"label": "Safe"}, {"label": "Fast"}]}]
+        }),
+    );
+}
+
+fn write_question_record(surface: &str, id: &str, record: &Value) {
     let socket = std::env::var("TERMMESH_DAEMON_UNIX_PATH")
         .or_else(|_| std::env::var("TERMMESH_SOCKET"))
         .unwrap_or_else(|_| "/tmp/term-meshd.sock".into());
@@ -3025,13 +3067,7 @@ fn write_claude_question(surface: &str, id: &str, fingerprint: &str, state: &str
         http_mobile::question_store::prepare_surface(&root, surface, "session-mobile-http")
             .unwrap();
     let path = directory.join(format!("{id}.json"));
-    http_mobile::question_store::atomic_write(
-        &path,
-        &serde_json::to_vec(&json!({
-            "id": id, "fingerprint": fingerprint, "surface_id": surface, "state": state,
-            "questions": [{"question": "Choose a deploy", "options": [{"label": "Safe"}, {"label": "Fast"}]}]
-        })).unwrap(),
-    ).unwrap();
+    http_mobile::question_store::atomic_write(&path, &serde_json::to_vec(record).unwrap()).unwrap();
 }
 
 #[tokio::test]
@@ -3239,6 +3275,217 @@ async fn an_approval_question_is_read_and_answered_only_while_it_is_the_same_one
 
     let idle = get(&h, "/api/targets/panel-9/prompt").await;
     assert_eq!(idle.json()["prompt"], Value::Null);
+}
+
+async fn expose_cli(h: &Harness, app: &FakeApp, id: &str, cli: &str) {
+    h.registry
+        .lock()
+        .await
+        .upsert(
+            EnableSpec {
+                surface_id: id.into(),
+                kind: TargetKind::Pane,
+                app_socket: Some(app.path_str()),
+                agent_cli: cli.into(),
+                keys: KeysPolicy::Safe,
+                ..EnableSpec::default()
+            },
+            remote::now_unix(),
+        )
+        .unwrap();
+}
+
+async fn approval_fingerprint() -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    app.reply(
+        "surface.read_text",
+        json!({ "text": CODEX_APPROVAL_SCREEN }),
+    );
+    let h = start_tailscale().await;
+    expose_cli(&h, &app, "approval", "codex").await;
+    let read = get(&h, "/api/targets/approval/prompt").await;
+    read.json()["prompt"]["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+const CLAUDE_COMPOSER: &str = "❯ \n  Opus 5.5 high";
+
+fn claude_model_menu(highlighted: usize) -> String {
+    let mark = |row| if row == highlighted { "❯" } else { " " };
+    format!(
+        "   Select model\n   {} 1.  Opus 5.5 ✔   Complex work\n   {} 2.  Sonnet 5     Everyday tasks\n   Enter to set as default · s to use this session only · Esc to cancel",
+        mark(1),
+        mark(2)
+    )
+}
+
+fn claude_effort_slider(marker: usize) -> String {
+    format!(
+        "   Effort\n{}▲\n   low     medium     high\n   ←/→ to adjust · Enter to confirm · s for this session only · Esc to cancel",
+        " ".repeat(marker)
+    )
+}
+
+/// A phone that loses its connection must not leave a menu half driven: the
+/// next message would pick whatever row the menu stopped on.
+#[tokio::test]
+async fn a_menu_is_driven_to_its_end_after_the_connection_dropped() {
+    let composer = || CLAUDE_COMPOSER.to_string();
+    let after = |line: &str| format!("  ⎿  {line}\n{CLAUDE_COMPOSER}");
+    let question = json!({ "fingerprint": "fp-drop", "answers": [
+        { "question_index": 0, "selected": [2] },
+        { "question_index": 1, "selected": [2] },
+    ] });
+    let approval = approval_fingerprint().await;
+    let cases = [
+        (
+            "GET",
+            "models",
+            None,
+            vec![
+                composer(),
+                claude_model_menu(1),
+                claude_model_menu(2),
+                claude_model_menu(1),
+                composer(),
+            ],
+            vec!["/model", "down", "down", "escape"],
+        ),
+        (
+            "POST",
+            "model",
+            Some(json!({ "model": "Sonnet 5" })),
+            vec![
+                composer(),
+                claude_model_menu(1),
+                claude_model_menu(2),
+                after("Set model to Sonnet 5 for this session only"),
+            ],
+            vec!["/model", "down", "s"],
+        ),
+        (
+            "GET",
+            "effort",
+            None,
+            vec![composer(), claude_effort_slider(4), composer()],
+            vec!["/effort", "escape"],
+        ),
+        (
+            "POST",
+            "effort",
+            Some(json!({ "level": "medium" })),
+            vec![
+                composer(),
+                claude_effort_slider(4),
+                claude_effort_slider(14),
+                after("Set effort level to medium (this session only)"),
+            ],
+            vec!["/effort", "right", "s"],
+        ),
+        (
+            "POST",
+            "questions/question-1/answer",
+            Some(question),
+            vec![
+                include_str!("fixtures/ask_user_question/s2_two_q1.txt").to_string(),
+                include_str!("fixtures/ask_user_question/s2_after_q1_enter.txt").to_string(),
+                include_str!("fixtures/ask_user_question/s2_review_full.txt").to_string(),
+                include_str!("fixtures/ask_user_question/s2_after_submit.txt").to_string(),
+            ],
+            vec!["2", "2", "1"],
+        ),
+        (
+            "POST",
+            "prompt",
+            Some(json!({ "fingerprint": approval, "index": 1 })),
+            vec![CODEX_APPROVAL_SCREEN.to_string(), composer()],
+            vec!["1"],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (index, (method, route, body, screens, expected)) in cases.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = FakeApp::spawn(dir.path());
+        *app.screens.lock().unwrap() = screens.into();
+        *app.answers_after.lock().unwrap() = std::time::Duration::from_millis(100);
+        let h = start_tailscale().await;
+        let surface = format!("drop-{index}");
+        expose_cli(
+            &h,
+            &app,
+            &surface,
+            if route == "prompt" { "codex" } else { "claude" },
+        )
+        .await;
+        write_question_record(
+            &surface,
+            "question-1",
+            &json!({
+                "id": "question-1", "fingerprint": "fp-drop", "surface_id": surface, "state": "pending",
+                "questions": [
+                    { "header": "Fruit", "question": "Pick fruit", "options": [{ "label": "Apple" }, { "label": "Banana" }] },
+                    { "header": "Size", "question": "Pick size", "options": [{ "label": "Small" }, { "label": "Large" }] },
+                ]
+            }),
+        );
+        let path = format!("/api/targets/{surface}/{route}");
+        let body = body.map(|body| body.to_string());
+        let headers = auth();
+        let phone = http(h.addr, method, &path, &headers, body.as_deref());
+        let first_input = async {
+            while app.inputs().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            reply = phone => panic!("{method} {route} ended too early: {}", reply.body),
+            _ = first_input => {}
+        }
+
+        let retry = http(h.addr, method, &path, &headers, body.as_deref()).await;
+        let typed = post(
+            &h,
+            &format!("/api/targets/{surface}/text"),
+            json!({ "text": "hello", "mode": "terminal", "submit": true }),
+        )
+        .await;
+        let refused = [&retry, &typed]
+            .iter()
+            .all(|reply| reply.status == 409 && reply.error_code() == "model_change_in_flight");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut released = false;
+        while !released && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let key = post(
+                &h,
+                &format!("/api/targets/{surface}/key"),
+                json!({ "key": "Tab" }),
+            )
+            .await;
+            released = key.status == 200;
+        }
+        let mut inputs = app.inputs();
+        let probe = inputs.pop();
+        let answered = !route.starts_with("questions")
+            || get(&h, &format!("/api/targets/{surface}/questions"))
+                .await
+                .json()["question"]
+                .is_null();
+        if !refused
+            || !released
+            || probe.as_deref() != Some("tab")
+            || inputs != expected
+            || !answered
+        {
+            failures.push(format!(
+                "{method} {route}: refused={refused} released={released} answered={answered} inputs={inputs:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]
