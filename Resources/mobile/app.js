@@ -390,7 +390,7 @@
     pickerOrder: '',
     pickerScroll: 0,
     sendInFlight: false,
-    pendingSend: null,
+    pendingSends: [],    // sends without an answer, one per pane, oldest first
     lastText: null,
     lastError: null,
     rowKeys: [],         // per-row render keys for incremental redraws
@@ -544,6 +544,7 @@
   var READ_TIMEOUT_MS = 10000;
   var SEND_TIMEOUT_MS = 10000;
   var MENU_READ_TIMEOUT_MS = 30000;
+  var PENDING_SEND_LIMIT = 32;
 
   function api(method, path, body, timeoutMs) {
     var init = { method: method, headers: {}, credentials: 'same-origin' };
@@ -2461,10 +2462,12 @@
       });
     }
     var chatInput = isAgent(t) || isChat(t);
-    var pending = state.pendingSend;
-    if (!pending || pending.target !== t.surface_id || pending.text !== text || pending.chat !== chatInput) {
+    var pending = state.pendingSends.filter(function (item) { return item.target === t.surface_id; })[0];
+    if (!pending || pending.text !== text || pending.chat !== chatInput) {
       pending = { target: t.surface_id, text: text, chat: chatInput, id: requestId() };
-      state.pendingSend = pending;
+      state.pendingSends = state.pendingSends
+        .filter(function (item) { return item.target !== t.surface_id; })
+        .concat(pending).slice(-PENDING_SEND_LIMIT);
     }
     var id = pending.id;
     var terminalCommand = state.terminalAfterSend;
@@ -2484,7 +2487,7 @@
           if (failure) { error.code = failure.code; }
           throw error;
         }
-        state.pendingSend = null;
+        state.pendingSends = state.pendingSends.filter(function (item) { return item !== pending; });
         state.terminalAfterSend = null;
         if (!isCurrentTarget(t)) {
           if (state.drafts[t.surface_id] === text) { delete state.drafts[t.surface_id]; }
