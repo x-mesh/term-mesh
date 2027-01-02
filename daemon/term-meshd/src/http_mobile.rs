@@ -697,6 +697,9 @@ impl ApiError {
             RpcFailure::Rpc { code, message } if code == "not_found" => {
                 Self::not_found("target_gone", message)
             }
+            RpcFailure::Rpc { code, message } if code == "request_in_flight" => {
+                Self::conflict("request_in_flight", message)
+            }
             RpcFailure::Rpc { code, message } => Self {
                 status: StatusCode::BAD_GATEWAY,
                 code: "app_rpc_failed",
@@ -4527,7 +4530,7 @@ async fn text_handler(
     axum::Extension(caller): axum::Extension<Caller>,
     Json(body): Json<TextBody>,
 ) -> Response {
-    text_http_response(submit_text(state, surface_id, caller, body, false).await)
+    submit_text_detached(state, surface_id, caller, body, false).await
 }
 
 async fn mesh_text_handler(
@@ -4536,7 +4539,37 @@ async fn mesh_text_handler(
     axum::Extension(caller): axum::Extension<Caller>,
     Json(body): Json<TextBody>,
 ) -> Response {
-    text_http_response(submit_text(state, surface_id, caller, body, true).await)
+    submit_text_detached(state, surface_id, caller, body, true).await
+}
+
+/// A task of its own: this handler is dropped when the phone's connection ends,
+/// and the send would then never be marked as done or failed.
+async fn submit_text_detached(
+    state: SharedState,
+    surface_id: String,
+    caller: Caller,
+    body: TextBody,
+    mesh: bool,
+) -> Response {
+    let result = tokio::spawn(submit_text(state, surface_id, caller, body, mesh))
+        .await
+        .unwrap_or_else(|error| {
+            Err(ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("submission ended early: {error}"),
+            ))
+        });
+    text_http_response(result)
+}
+
+/// The app makes a send with a `once_id` once. This daemon's own record of it
+/// ends when the daemon is replaced or stops waiting for the app.
+fn with_once_id(mut params: Value, request_id: Option<&str>) -> Value {
+    if let Some(id) = request_id {
+        params["once_id"] = json!(id);
+    }
+    params
 }
 
 fn text_http_response(result: ApiResult) -> Response {
@@ -4652,6 +4685,7 @@ async fn submit_text(
                     }),
                 )
             };
+            let params = with_once_id(params, request_id.as_deref());
             let result = app_call(&state, &entry, method, params).await;
             let result = match result {
                 Ok(result) => result,
@@ -4693,7 +4727,7 @@ async fn submit_text(
                 "agent",
                 request_id.as_deref(),
                 receipt?,
-                false,
+                result["already_done"] == true,
             );
             response["delivery_scope"] =
                 result.get("delivery_scope").cloned().unwrap_or(Value::Null);
@@ -4764,25 +4798,20 @@ async fn submit_text(
                     }
                 }
             }
-            let delivery = if chat_mode || body.submit {
-                app_call(
-                    &state,
-                    &entry,
-                    "surface.send_turn",
-                    json!({ "surface_id": entry.surface_id, "text": body.text }),
-                )
-                .await
+            let method = if chat_mode || body.submit {
+                "surface.send_turn"
             } else {
-                app_call(
-                    &state,
-                    &entry,
-                    "surface.send_text",
-                    json!({ "surface_id": entry.surface_id, "text": body.text }),
-                )
-                .await
+                "surface.send_text"
             };
-            let receipt = match delivery {
-                Ok(result) => pane_text_state(chat_mode, &result),
+            let params = with_once_id(
+                json!({ "surface_id": entry.surface_id, "text": body.text }),
+                request_id.as_deref(),
+            );
+            let (receipt, already_done) = match app_call(&state, &entry, method, params).await {
+                Ok(result) => (
+                    pane_text_state(chat_mode, &result),
+                    result["already_done"] == true,
+                ),
                 Err(error) => {
                     if let Some(id) = request_id.as_deref() {
                         state.forget_request(&entry.surface_id, id);
@@ -4798,7 +4827,7 @@ async fn submit_text(
                 "pane",
                 request_id.as_deref(),
                 receipt,
-                false,
+                already_done,
             );
             response["mode"] = json!(if chat_mode { "chat" } else { "terminal" });
             Ok(Json(response).into_response())

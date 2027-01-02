@@ -39,6 +39,7 @@ struct FakeApp {
     path: PathBuf,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     script: Script,
+    answers_after: Arc<Mutex<std::time::Duration>>,
 }
 
 impl FakeApp {
@@ -48,6 +49,8 @@ impl FakeApp {
         let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
         let script: Script = Arc::new(Mutex::new(HashMap::new()));
         let (calls_bg, script_bg) = (calls.clone(), script.clone());
+        let answers_after: Arc<Mutex<std::time::Duration>> = Arc::default();
+        let answers_after_bg = answers_after.clone();
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
@@ -55,6 +58,7 @@ impl FakeApp {
                 };
                 let calls = calls_bg.clone();
                 let script = script_bg.clone();
+                let answers_after = *answers_after_bg.lock().unwrap();
                 tokio::spawn(async move {
                     let (r, mut w) = stream.into_split();
                     let mut line = String::new();
@@ -74,6 +78,7 @@ impl FakeApp {
                             json!({ "id": req["id"], "error": { "code": "method_not_found", "message": format!("unscripted {method}") } })
                         }
                     };
+                    tokio::time::sleep(answers_after).await;
                     let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
                 });
             }
@@ -82,6 +87,7 @@ impl FakeApp {
             path,
             calls,
             script,
+            answers_after,
         }
     }
 
@@ -968,9 +974,12 @@ async fn pane_text_is_typed_once_per_request_id() {
     assert_eq!(calls[0].0, "surface.send_text");
     assert_eq!(
         calls[0].1,
-        json!({ "surface_id": "pane-1", "text": "hello" })
+        json!({ "surface_id": "pane-1", "text": "hello", "once_id": "r-1" })
     );
-    assert_eq!(calls[1].1["text"], "again");
+    assert_eq!(
+        calls[1].1,
+        json!({ "surface_id": "pane-1", "text": "again" })
+    );
 
     let empty = post(&h, "/api/targets/pane-1/text", json!({ "text": "   " })).await;
     assert_eq!(empty.status, 400);
@@ -983,6 +992,63 @@ async fn pane_text_is_typed_once_per_request_id() {
     .await;
     assert_eq!(bad_id.status, 400);
     assert_eq!(bad_id.error_code(), "invalid_request_id");
+}
+
+/// A phone that loses its connection hears nothing, and sends again.
+#[tokio::test]
+async fn a_send_whose_connection_dropped_is_answered_on_its_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    app.reply("surface.send_turn", json!({ "submitted": true }));
+    app.reply("team.send", json!({ "delivery_scope": "transport_write" }));
+    let h = start_tailscale().await;
+    expose(&h, &app, "pane-1", TargetKind::Pane, KeysPolicy::Safe).await;
+    expose(&h, &app, "agent-1", TargetKind::Agent, KeysPolicy::Safe).await;
+
+    for (calls, path) in [
+        (1, "/api/targets/pane-1/text"),
+        (2, "/api/targets/agent-1/text"),
+    ] {
+        let body = json!({ "text": "ls", "submit": true, "request_id": "drop-1" });
+        *app.answers_after.lock().unwrap() = std::time::Duration::from_millis(300);
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            post(&h, path, body.clone()),
+        );
+        assert!(sent.await.is_err(), "the phone left before the answer");
+        assert_eq!(app.calls().len(), calls);
+
+        let during = post(&h, path, body.clone()).await;
+        assert_eq!(during.error_code(), "request_in_flight", "{}", during.body);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let retry = post(&h, path, body).await;
+        assert!(retry.json().get("error").is_none(), "{}", retry.body);
+        assert_eq!(retry.json()["deduplicated"], true);
+        assert_eq!(app.calls().len(), calls, "sent once");
+    }
+}
+
+/// A daemon that was replaced has no record of a send. The app that typed it
+/// does, and says so.
+#[tokio::test]
+async fn a_send_the_app_already_made_is_reported_as_deduplicated() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    app.reply(
+        "surface.send_turn",
+        json!({ "submitted": true, "already_done": true }),
+    );
+    let h = start_tailscale().await;
+    expose(&h, &app, "pane-1", TargetKind::Pane, KeysPolicy::Safe).await;
+    let sent = post(
+        &h,
+        "/api/targets/pane-1/text",
+        json!({ "text": "ls", "submit": true, "request_id": "r-1" }),
+    )
+    .await;
+    assert_eq!(sent.status, 200, "{}", sent.body);
+    assert_eq!(sent.json()["deduplicated"], true);
+    assert_eq!(app.calls()[0].1["once_id"], "r-1");
 }
 
 #[tokio::test]
@@ -1038,7 +1104,10 @@ async fn terminal_submit_sends_text_and_return_as_one_turn() {
     );
     for (method, params) in &calls {
         assert_eq!(method, "surface.send_turn");
-        assert_eq!(params, &json!({ "surface_id": "pane-1", "text": "ls" }));
+        assert_eq!(
+            params,
+            &json!({ "surface_id": "pane-1", "text": "ls", "once_id": "s-1" })
+        );
     }
     assert!(
         calls.iter().all(|(method, _)| method != "surface.send_key"),
@@ -1403,7 +1472,7 @@ async fn mesh_chat_binds_the_exposed_pane_to_its_exact_address() {
         app.calls().last().unwrap(),
         &(
             "team.mesh.send".into(),
-            json!({"text":"hello","request_id":request_id,"team_name":"live-team",
+            json!({"text":"hello","request_id":request_id,"once_id":request_id,"team_name":"live-team",
                "agent_id":"exact","host_key":"owner-key"}),
         )
     );
@@ -1563,7 +1632,9 @@ async fn agent_targets_take_turns_and_show_the_transcript() {
     assert_eq!(app.calls()[1].0, "team.send");
     assert_eq!(
         app.calls()[1].1,
-        json!({ "team_name": "live-team", "agent_name": "worker-1", "text": "do it" })
+        json!({
+            "team_name": "live-team", "agent_name": "worker-1", "text": "do it", "once_id": "a-1"
+        })
     );
     let again = post(
         &h,

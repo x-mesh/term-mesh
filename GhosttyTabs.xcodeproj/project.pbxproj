@@ -230,6 +230,7 @@
 		A5001540 /* PortScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001541 /* PortScanner.swift */; };
 		A5001700 /* TermMeshDaemon.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5001701 /* TermMeshDaemon.swift */; };
 		SHPS00000000000000003 /* SessionHostPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = SHPS00000000000000006 /* SessionHostPanes.swift */; };
+		3F7354EE3308AFC4AEAED /* RequestsDoneOnce.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C9BF07312C6DFA8BC7B4 /* RequestsDoneOnce.swift */; };
 		DOPN00000000000000003 /* DaemonOwnedPanes.swift in Sources */ = {isa = PBXBuildFile; fileRef = DOPN00000000000000006 /* DaemonOwnedPanes.swift */; };
 		CLRS00000000000000003 /* ClaudeResume.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLRS00000000000000006 /* ClaudeResume.swift */; };
 		DSRV00000000000000003 /* DetachedShellRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DSRV00000000000000006 /* DetachedShellRecovery.swift */; };
@@ -466,6 +467,7 @@
 				F1E5000000000000000000C1 /* RelayManualIOTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1E5000000000000000000C2 /* RelayManualIOTests.swift */; };
 				FC000000A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */; };
 				TOAP0000A1B2C3D4E5F60718 /* AddOriginPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = TOAP0001A1B2C3D4E5F60718 /* AddOriginPaneTests.swift */; };
+				6197693D64EFFB5AEC38DFBE /* RequestsDoneOnceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88CFF58FBB46329C485A31CA /* RequestsDoneOnceTests.swift */; };
 				FC000000A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */; };
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */; };
 				DA0E0000000000000000A001 /* LocalDaemonAgentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0E0000000000000000A002 /* LocalDaemonAgentsTests.swift */; };
@@ -765,6 +767,7 @@
 		A5001541 /* PortScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortScanner.swift; sourceTree = "<group>"; };
 		A5001701 /* TermMeshDaemon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermMeshDaemon.swift; sourceTree = "<group>"; };
 		SHPS00000000000000006 /* SessionHostPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionHostPanes.swift; sourceTree = "<group>"; };
+		0C9BF07312C6DFA8BC7B4 /* RequestsDoneOnce.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequestsDoneOnce.swift; sourceTree = "<group>"; };
 		DOPN00000000000000006 /* DaemonOwnedPanes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DaemonOwnedPanes.swift; sourceTree = "<group>"; };
 		CLRS00000000000000006 /* ClaudeResume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClaudeResume.swift; sourceTree = "<group>"; };
 		DSRV00000000000000006 /* DetachedShellRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetachedShellRecovery.swift; sourceTree = "<group>"; };
@@ -1002,6 +1005,7 @@
 			F1E5000000000000000000C2 /* RelayManualIOTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayManualIOTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerWorkspaceMirrorTests.swift; sourceTree = "<group>"; };
 		TOAP0001A1B2C3D4E5F60718 /* AddOriginPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddOriginPaneTests.swift; sourceTree = "<group>"; };
+		88CFF58FBB46329C485A31CA /* RequestsDoneOnceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequestsDoneOnceTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerAgentCorrelationCarryTests.swift; sourceTree = "<group>"; };
 			FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteAgentReplayBoundaryTests.swift; sourceTree = "<group>"; };
 			DA0E0000000000000000A002 /* LocalDaemonAgentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalDaemonAgentsTests.swift; sourceTree = "<group>"; };
@@ -1335,6 +1339,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				A5001541 /* PortScanner.swift */,
 				A5001701 /* TermMeshDaemon.swift */,
 				SHPS00000000000000006 /* SessionHostPanes.swift */,
+				0C9BF07312C6DFA8BC7B4 /* RequestsDoneOnce.swift */,
 				DOPN00000000000000006 /* DaemonOwnedPanes.swift */,
 				CLRS00000000000000006 /* ClaudeResume.swift */,
 				DSRV00000000000000006 /* DetachedShellRecovery.swift */,
@@ -1589,6 +1594,7 @@ A8180000000000000000000C /* TaskUncommittedCheck.swift */,
 				F1E5000000000000000000C2 /* RelayManualIOTests.swift */,
 				FC000001A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift */,
 				TOAP0001A1B2C3D4E5F60718 /* AddOriginPaneTests.swift */,
+				88CFF58FBB46329C485A31CA /* RequestsDoneOnceTests.swift */,
 				FC000001A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift */,
 				FC000001A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift */,
 				DA0E0000000000000000A002 /* LocalDaemonAgentsTests.swift */,
@@ -2004,6 +2010,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				A5001540 /* PortScanner.swift in Sources */,
 				A5001700 /* TermMeshDaemon.swift in Sources */,
 				SHPS00000000000000003 /* SessionHostPanes.swift in Sources */,
+				3F7354EE3308AFC4AEAED /* RequestsDoneOnce.swift in Sources */,
 				DOPN00000000000000003 /* DaemonOwnedPanes.swift in Sources */,
 				CLRS00000000000000003 /* ClaudeResume.swift in Sources */,
 				DSRV00000000000000003 /* DetachedShellRecovery.swift in Sources */,
@@ -2220,6 +2227,7 @@ A8180000000000000000000B /* TaskUncommittedCheck.swift in Sources */,
 				F1E5000000000000000000C1 /* RelayManualIOTests.swift in Sources */,
 				FC000000A1B2C3D4E5F60718 /* PeerWorkspaceMirrorTests.swift in Sources */,
 				TOAP0000A1B2C3D4E5F60718 /* AddOriginPaneTests.swift in Sources */,
+				6197693D64EFFB5AEC38DFBE /* RequestsDoneOnceTests.swift in Sources */,
 				FC000000A1B2C3D4E5F6071A /* PeerAgentCorrelationCarryTests.swift in Sources */,
 				FC000000A1B2C3D4E5F60719 /* RemoteAgentReplayBoundaryTests.swift in Sources */,
 				DA0E0000000000000000A001 /* LocalDaemonAgentsTests.swift in Sources */,
