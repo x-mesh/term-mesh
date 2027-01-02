@@ -83,14 +83,18 @@ def check(c, name: str, typed: Path, interrupt) -> None:
             time.sleep(0.02)
     if typed.stat().st_size or time.time() - started > SHELL_WAITS - 1:
         fail(f"{name}: the shell read before every interruption was over")
+    want = "".join(f"{line}\n" for line in sent)
     try:
-        wait_for(lambda: typed.read_text(errors="replace").endswith(f"{sent[-1]}\n"), 30, "the last line")
+        wait_for(lambda: typed.stat().st_size >= len(want), 30, "all input")
     except termmeshError as exc:
         print(exc)
-    got = typed.read_text(errors="replace").split("\n")[:-1]
-    if got != sent:
+    # One more look: input that arrives twice comes after the rest.
+    time.sleep(0.5)
+    text = typed.read_text(errors="replace")
+    if text != want:
+        got = text.split("\n")
         at = next((n for n, pair in enumerate(zip(got, sent)) if pair[0] != pair[1]), min(len(got), len(sent)))
-        fail(f"{name}: {len(got)} lines arrived of {len(sent)}, {len(set(sent) - set(got))} missing; "
+        fail(f"{name}: {len(text)} bytes arrived of {len(want)}, {len(set(sent) - set(got))} lines missing; "
              f"first difference at line {at}: {got[at:at + 3]!r}")
     print(f"{name}: {len(sent)} lines arrived once and in order")
 
