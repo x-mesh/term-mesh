@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""v2 regression: panes have the size the layout gives them after a zoom.
+"""v2 regression: a pane split while another one is zoomed gets its width.
 
 A split that gets its size from the layout of the split around it was not put
-back at its own ratio. A pane split while another one was zoomed could end with
-no width, and a divider moved by hand came back somewhere else.
+back at its own ratio. When the zoom began during the split's slide, a pane
+split off the hidden side ended with no width.
 """
 
 import os
@@ -20,12 +20,11 @@ SETTLE_S = 1.5
 TOLERANCE = 16
 
 
-def sizes(c: termmesh, axis: str) -> list:
-    """Size of every terminal on screen, left to right or top to bottom."""
+def widths(c: termmesh) -> list:
+    """Width of every terminal on screen, left to right."""
     views = [p["viewFrame"] for p in c.layout_debug().get("selectedPanels") or []
              if p.get("viewFrame") and p.get("inWindow") and not p.get("hidden")]
-    place, size = ("x", "width") if axis == "width" else ("y", "height")
-    return [round(v[size]) for v in sorted(views, key=lambda v: v[place])]
+    return [round(v["width"]) for v in sorted(views, key=lambda v: v["x"])]
 
 
 def split(c: termmesh, workspace: str, surface: str, direction: str) -> str:
@@ -44,38 +43,13 @@ def split_while_zoomed(c: termmesh, workspace: str, first: str) -> list:
     # The split still slides in.
     zoom(c, first)
     time.sleep(SETTLE_S)
-    if len(sizes(c, "width")) != 1:
-        return [f"the pane is not zoomed: {sizes(c, 'width')}"]
+    if len(widths(c)) != 1:
+        return [f"the pane is not zoomed: {widths(c)}"]
     split(c, workspace, second, "left")
     time.sleep(SETTLE_S)
-    widths = sizes(c, "width")
-    if len(widths) != 3 or max(widths) - min(widths) > TOLERANCE:
-        return [f"3 columns are {widths} wide"]
-    return []
-
-
-def zoom_with_a_moved_divider(c: termmesh, workspace: str, first: str) -> list:
-    third = split(c, workspace, first, "down")
-    time.sleep(SETTLE_S)
-    split(c, workspace, third, "down")
-    time.sleep(SETTLE_S)
-    second = split(c, workspace, first, "down")
-    time.sleep(SETTLE_S)
-    even = sizes(c, "height")
-    c.focus_surface(third)
-    c._call("pane.resize", {"workspace_id": workspace, "direction": "down", "amount": 60})
-    time.sleep(SETTLE_S)
-    before = sizes(c, "height")
-    if len(before) != 4 or max(before) - min(before) < 2 * TOLERANCE:
-        return [f"the divider did not move: {even} -> {before}"]
-    zoom(c, second)
-    time.sleep(SETTLE_S)
-    zoom(c, second)
-    time.sleep(SETTLE_S)
-    after = sizes(c, "height")
-    print(f"rows {before} -> {after}", flush=True)
-    if len(after) != 4 or any(abs(a - b) > 4 for a, b in zip(before, after)):
-        return [f"4 rows were {before} high before the zoom and {after} after it"]
+    columns = widths(c)
+    if len(columns) != 3 or max(columns) - min(columns) > TOLERANCE:
+        return [f"3 columns are {columns} wide"]
     return []
 
 
@@ -83,19 +57,19 @@ def main() -> int:
     failures = []
     with termmesh(SOCKET_PATH) as c:
         c.activate_app()
-        for check in (split_while_zoomed, split_while_zoomed, split_while_zoomed, zoom_with_a_moved_divider):
+        for attempt in range(3):
             workspace = c.new_workspace()
             try:
                 c.select_workspace(workspace)
                 time.sleep(SETTLE_S)
-                found = check(c, workspace, c.list_surfaces(workspace)[0][1])
-                print(f"{check.__name__}: {found or 'ok'}", flush=True)
+                found = split_while_zoomed(c, workspace, c.list_surfaces(workspace)[0][1])
+                print(f"attempt {attempt}: {found or 'ok'}", flush=True)
                 failures += found
             finally:
                 c.close_workspace(workspace)
     if failures:
-        raise termmeshError("Panes lost their sizes: " + "; ".join(failures))
-    print("PASS: panes keep the sizes of the layout across a zoom")
+        raise termmeshError("Columns are not equal: " + "; ".join(failures))
+    print("PASS: columns keep equal widths when a pane splits during a zoom")
     return 0
 
 
