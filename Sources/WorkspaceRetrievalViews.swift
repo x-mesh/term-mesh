@@ -29,15 +29,6 @@ enum RetrievalActivitySelection {
     }
 }
 
-/// Remote Work is mounted directly beside terminal surfaces. Use explicit
-/// AppKit semantic colors rather than materials, which sample the terminal
-/// underneath and can retain a dark tint after a light-mode appearance change.
-private enum RetrievalChromePalette {
-    static var panel: Color { Color(nsColor: .windowBackgroundColor) }
-    static var elevated: Color { Color(nsColor: .controlBackgroundColor) }
-    static var separator: Color { Color(nsColor: .separatorColor) }
-}
-
 struct WorkspaceRetrievalSidebarSection: View {
     let workspace: Workspace
     @ObservedObject private var store: WorkspaceRetrievalStore
@@ -157,17 +148,7 @@ struct WorkspaceRetrievalChrome<Content: View>: View {
                     .padding(.horizontal, PaneGapSettings.current)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-
-                if !store.listedPanes.isEmpty {
-                    HStack {
-                        Spacer()
-                        RetrievalPresentationBar(store: store)
-                    }
-                    .padding(.horizontal, 8)
-                    .frame(height: 34)
-                }
             }
-            .animation(.easeOut(duration: 0.18), value: store.visiblePresentations)
             .animation(.easeOut(duration: 0.18), value: store.errorMessage)
             .cardWindowBackground()
             // Safety pin: if any chrome row ever refuses to compress again,
@@ -181,52 +162,6 @@ struct WorkspaceRetrievalChrome<Content: View>: View {
             )
         }
         .accessibilityIdentifier("retrieval.chrome")
-    }
-}
-
-private struct RetrievalPresentationBar: View {
-    @ObservedObject var store: WorkspaceRetrievalStore
-
-    var body: some View {
-        HStack(spacing: 2) {
-            presentationButton(.sidebar, image: "sidebar.left")
-            Button {
-                DiagnosticsWindowController.shared.show(section: .live)
-            } label: {
-                Image(systemName: "stethoscope")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 26, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help("Open Diagnostics: the remote-work log")
-            .accessibilityLabel("Open Diagnostics")
-            .accessibilityIdentifier("retrieval.openDiagnostics")
-        }
-        .padding(3)
-        .background(RetrievalChromePalette.elevated, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(RetrievalChromePalette.separator))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Remote Work presentations")
-    }
-
-    private func presentationButton(_ presentation: WorkspaceRetrievalPresentation, image: String) -> some View {
-        Button {
-            store.togglePresentation(presentation)
-        } label: {
-            Image(systemName: image)
-                .font(.system(size: 11, weight: .medium))
-                .frame(width: 26, height: 24)
-                .background(
-                    store.visiblePresentations.contains(presentation)
-                        ? Color.accentColor.opacity(0.2)
-                        : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-        }
-        .buttonStyle(.plain)
-        .help("Toggle \(presentation.rawValue.capitalized)")
-        .accessibilityLabel("Toggle \(presentation.rawValue)")
-        .accessibilityValue(store.visiblePresentations.contains(presentation) ? "Shown" : "Hidden")
     }
 }
 

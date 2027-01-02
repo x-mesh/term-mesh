@@ -760,6 +760,12 @@ struct TermMeshApp: App {
                 }
 
                 Button {
+                    activeTabManager.selectedWorkspace?.retrievalStore.togglePresentation(.sidebar)
+                } label: {
+                    commandLabel("Toggle Remote Work List")
+                }
+
+                Button {
                     DiagnosticsWindowController.shared.show()
                 } label: {
                     commandLabel("Diagnostics…")
