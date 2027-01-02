@@ -12001,8 +12001,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_child_that_takes_no_input_bounds_what_is_queued_for_it() {
-        let (manager, surface) =
-            handoff_manager("handoff-input-full", "stty raw -echo; exec sleep 600");
+        let (manager, surface) = handoff_manager(
+            "handoff-input-full",
+            "stty raw -echo; echo ready; exec sleep 600",
+        );
+        handoff_wait("the child", || ring_bytes(&surface).ends_with(b"ready\n")).await;
         surface.send_input(vec![b'x'; PTY_INPUT_LIMIT + 1024 * 1024], |_| {});
         let room = tokio::time::timeout(Duration::from_millis(200), surface.has_input_room());
         assert!(room.await.is_err(), "the queue is over its limit");

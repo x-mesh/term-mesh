@@ -23,7 +23,7 @@ from test_daemon_live_replace_owned_pane import (
 )
 
 PASTED_LINES = 400
-SHELL_WAITS = 8
+SHELL_WAITS = 12
 
 
 def open_late_reader(c, typed: Path) -> str:
