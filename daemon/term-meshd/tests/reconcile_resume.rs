@@ -1624,12 +1624,14 @@ fn verified_manifest_snapshot_blocks_raw_writer_and_tamper_never_commits_head() 
     let path = temp.path().join("writer-race.db");
     let scan_id = [183; 16];
     let (index, handle, _) = complete_manifest(&path, scan_id);
+    let (locked_tx, locked_rx) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let writer_path = path.clone();
     let writer = std::thread::spawn(move || {
         let connection = rusqlite::Connection::open(writer_path).unwrap();
         connection.busy_timeout(Duration::from_secs(2)).unwrap();
+        locked_rx.recv().unwrap();
         ready_tx.send(()).unwrap();
         let result = connection.execute(
             "UPDATE entries SET entry=zeroblob(length(entry)) WHERE scan_id=?1 AND ordinal=0",
@@ -1639,6 +1641,7 @@ fn verified_manifest_snapshot_blocks_raw_writer_and_tamper_never_commits_head() 
     });
     index
         .test_with_verified_handle(&handle, || {
+            locked_tx.send(()).unwrap();
             ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
             assert!(matches!(
                 done_rx.recv_timeout(Duration::from_millis(150)),

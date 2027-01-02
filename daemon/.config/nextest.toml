@@ -2,12 +2,33 @@
 # RUST_TEST_THREADS cap in the repository's .cargo/config.toml, so the cap
 # for nextest lives here.
 #
-# PTY tests with wall-clock deadlines fail when too many tests fork at once;
-# which ones fail changes from run to run (see .cargo/config.toml). On mac-sub
-# (M1 Pro, 10 cores) the whole workspace passed at 4 threads. At its default of
-# one thread per core it finished in 59 s instead of 100 s but failed a test.
+# Most tests wait for a timer, a child process or the disk, so more tests than
+# cores run at once. On mac-sub (M1 Pro, 10 cores) the whole workspace uses
+# about 200 s of CPU time. At 24 threads PTY tests with wall-clock deadlines
+# fail, and which ones fail changes from run to run.
 [profile.default]
-test-threads = 4
+test-threads = 16
 # Report every failing test, not only the first: the release procedure names
 # each failure and reruns it alone.
 fail-fast = false
+
+# These take up to 30 s, most of it one wait that nothing shortens. Started
+# late, they run on alone after everything else.
+[[profile.default.overrides]]
+filter = '''
+binary(shutdown_restart)
+| test(the_surface_cap_fits_under_a_soft_open_file_limit_of_256)
+| test(million_entry_source_streams_to_persisted_index_and_no_change_has_zero_paths)
+'''
+priority = 100
+
+# These push megabytes through a PTY against a deadline or a bounded queue and
+# need the CPU, so at most three other tests run beside one. They come last:
+# while one waits for its slots, no other test can start.
+[[profile.default.overrides]]
+filter = '''
+binary_id(term-meshd::bin/term-meshd)
+& test(/^peer::surface::tests::.*(small_chunk_flood|behind_a_flood|parks_in_a_flood|no_subscriber_reads_on|never_sees_a_chunk)/)
+'''
+priority = -100
+threads-required = 13

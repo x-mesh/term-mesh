@@ -10422,7 +10422,8 @@ mod tests {
         .expect("spawn");
 
         for _ in 0..100 {
-            if out.exists() {
+            // The shell creates the file before `printenv` writes to it.
+            if std::fs::metadata(&out).is_ok_and(|file| file.len() > 0) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
