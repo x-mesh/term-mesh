@@ -275,18 +275,22 @@ test('a chat keeps its entries when the daemon says they did not change', async 
   await poll({entries, running: true, in_flight: true, revision: 'r1'});
   const list = app.nodes.get('chat-list');
   const shown = [...list.children];
+  const words = () => list.children.map(node => nodeText(node).match(/question|answer/g));
+  assert.deepEqual(words(), [['question'], ['answer']]);
   assert.equal(shown.length, 2);
   assert.equal(app.nodes.get('interrupt').hidden, false);
   await poll({unchanged: true, running: true, in_flight: false, revision: 'r1'});
   assert.match(asked(), /[?&]have=r1$/);
   assert.equal(list.children.length, 2);
   assert.equal(list.children[0], shown[0]);
+  assert.deepEqual(words(), [['question'], ['answer']]);
   assert.equal(app.nodes.get('interrupt').hidden, true);
   await poll({entries: entries.slice(1), running: true, revision: 'r2'});
   assert.equal(list.children.length, 1);
   await poll({unchanged: true, running: true, revision: 'r2'});
   assert.match(asked(), /[?&]have=r2$/);
   assert.equal(list.children.length, 1);
+  assert.deepEqual(words(), [['answer']]);
 });
 
 test('view switches refresh content while the page is hidden', async () => {
