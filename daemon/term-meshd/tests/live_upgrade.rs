@@ -526,6 +526,134 @@ fn a_viewer_s_last_input_crosses_a_replacement() {
     assert_eq!(typed(&host), "one\ntwo\nthree\nfour\n");
 }
 
+/// Lines that say which viewer sent them and where they belong.
+fn numbered_paste(name: char, size: usize) -> Vec<u8> {
+    let mut paste = String::new();
+    for n in 0.. {
+        if paste.len() >= size {
+            break;
+        }
+        paste.push_str(&format!("{name}{n:07}\n"));
+    }
+    paste.into_bytes()
+}
+
+/// One viewer per entry of `read` sends a paste of `size` bytes, of which the
+/// old image reads that many frame bytes, and then types a line. Panics with
+/// everything that did not reach the shell.
+fn pastes_cut_by_a_replacement(size: usize, read: &[usize]) {
+    let host = Host::start(&[TYPED_INTO]);
+    let id = surface_id(&host.finished());
+    let mut viewers: Vec<_> = read
+        .iter()
+        .zip('a'..)
+        .map(|(&read, name)| {
+            let mut viewer = Peer::connect(&host);
+            viewer.attach(&id, 0);
+            let paste = numbered_paste(name, size);
+            let frame = input_frame(&id, &paste);
+            viewer.stream.write_all(&frame[..read]).expect("a part");
+            (viewer, name, paste, frame, read)
+        })
+        .collect();
+    // The last of each part can still be in its socket.
+    std::thread::sleep(Duration::from_millis(200));
+
+    assert_eq!(host.replace_with(OWN_BINARY), None);
+    host.wait("the new image", || host.status()["adopted_surfaces"] == 1);
+    let journal = host.journal();
+    let total: usize = read.iter().sum();
+    assert!(
+        journal.contains(&format!("which had read {total} bytes of it"))
+            || journal.contains("viewer connection not handed over"),
+        "setup: the old image did not stop in the middle of the pastes: {journal}"
+    );
+
+    let mut told_of_error = Vec::new();
+    for (viewer, name, _, frame, read) in &mut viewers {
+        // A viewer whose connection was not handed over cannot write.
+        let after = input_frame(&id, format!("{name}-after\n").as_bytes());
+        let _ = viewer
+            .stream
+            .write_all(&frame[*read..])
+            .and_then(|_| viewer.stream.write_all(&after));
+        let mut rest = Vec::new();
+        let _ = viewer.stream.read_to_end(&mut rest);
+        let mut rest = rest.as_slice();
+        let mut error = false;
+        while let Some((len, more)) = rest.split_first_chunk::<4>() {
+            let Some((frame, more)) = more.split_at_checked(u32::from_le_bytes(*len) as usize)
+            else {
+                break;
+            };
+            let envelope = Envelope::decode(frame).expect("decode a frame");
+            error |= matches!(envelope.payload, Some(Payload::Error(_)));
+            rest = more;
+        }
+        told_of_error.push(error);
+    }
+    let sent: Vec<_> = viewers
+        .into_iter()
+        .map(|(_, name, paste, ..)| (name, String::from_utf8(paste).expect("text")))
+        .collect();
+    let expected: usize = sent.iter().map(|(_, p)| p.len() + "a-after\n".len()).sum();
+    let deadline = Instant::now() + Duration::from_secs(if size > 1 << 20 { 40 } else { 8 });
+    while typed(&host).len() < expected && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let got = typed(&host);
+    let mut lost = Vec::new();
+    for ((name, paste), told) in sent.iter().zip(told_of_error) {
+        // Two viewers' frames can arrive in either order.
+        let own: String = got
+            .split_inclusive('\n')
+            .filter(|line| line.starts_with(*name))
+            .collect();
+        let line = format!("{name}-after\n");
+        let (own_paste, own_line) = match own.strip_suffix(&line) {
+            Some(own_paste) => (own_paste, true),
+            None => (own.as_str(), false),
+        };
+        let before = lost.len();
+        if own_paste != paste {
+            lost.push(format!(
+                "paste {name} did not arrive whole ({} of {} bytes)",
+                own_paste.len(),
+                paste.len()
+            ));
+        }
+        if !own_line {
+            lost.push(format!("the line after paste {name} did not arrive"));
+        }
+        if lost.len() > before && !told {
+            lost.push(format!("viewer {name} got no error for its lost input"));
+        }
+    }
+    assert!(lost.is_empty(), "{}", lost.join("; "));
+    assert_eq!(got.len(), expected, "nothing else was typed");
+}
+
+#[test]
+fn a_paste_read_a_little_way_crosses_a_replacement() {
+    pastes_cut_by_a_replacement(200_000, &[9]);
+}
+
+#[test]
+fn a_paste_read_half_way_crosses_a_replacement() {
+    pastes_cut_by_a_replacement(200_000, &[100_000]);
+}
+
+#[test]
+fn a_paste_read_half_way_crosses_beside_one_read_a_little_way() {
+    pastes_cut_by_a_replacement(200_000, &[30_000, 9]);
+}
+
+#[test]
+fn two_pastes_read_half_way_cross_a_replacement_together() {
+    pastes_cut_by_a_replacement(200_000, &[30_000, 30_000]);
+}
+
 #[test]
 fn input_typed_all_through_a_replacement_arrives_once_and_in_order() {
     let host = Host::start(&[TYPED_INTO]);
