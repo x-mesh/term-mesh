@@ -263,6 +263,38 @@ for (const cli of ['claude', 'codex']) {
   });
 }
 
+test('a chat keeps its entries when the daemon says they did not change', async () => {
+  const app = page([pane(true)]);
+  const asked = () => app.requests.filter(url => url.includes('/transcript')).at(-1);
+  const poll = async next => { app.setTranscript(next); app.tick(); await settle(); };
+  const entries = [
+    {id: 'q', kind: 'said', speaker: 'person', text: 'question'},
+    {id: 'a', kind: 'answered', text: 'answer'},
+  ];
+  await settle();
+  await poll({entries, running: true, in_flight: true, revision: 'r1'});
+  const list = app.nodes.get('chat-list');
+  const shown = [...list.children];
+  const words = () => list.children.map(nodeText);
+  const before = words();
+  assert.match(before[0], /question/);
+  assert.match(before[1], /answer/);
+  assert.equal(shown.length, 2);
+  assert.equal(app.nodes.get('interrupt').hidden, false);
+  await poll({unchanged: true, running: true, in_flight: false, revision: 'r1'});
+  assert.match(asked(), /[?&]have=r1$/);
+  assert.equal(list.children.length, 2);
+  assert.equal(list.children[0], shown[0]);
+  assert.deepEqual(words(), before);
+  assert.equal(app.nodes.get('interrupt').hidden, true);
+  await poll({entries: entries.slice(1), running: true, revision: 'r2'});
+  assert.equal(list.children.length, 1);
+  await poll({unchanged: true, running: true, revision: 'r2'});
+  assert.match(asked(), /[?&]have=r2$/);
+  assert.equal(list.children.length, 1);
+  assert.deepEqual(words(), before.slice(1));
+});
+
 test('view switches refresh content while the page is hidden', async () => {
   const app = page([pane(true)]);
   await settle();

@@ -2208,6 +2208,51 @@ mod question_tests {
     }
 
     #[test]
+    fn a_session_log_is_read_again_only_when_it_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let row = |id: &str| {
+            let message = json!({ "content": [{ "type": "text", "text": id }] });
+            format!(
+                "{}\n",
+                json!({ "type": "assistant", "uuid": id, "message": message })
+            )
+        };
+        let texts = |read: &SessionLogRead| -> Vec<String> {
+            let text = |entry: &Value| entry["text"].as_str().unwrap().to_string();
+            read.entries.iter().map(text).collect()
+        };
+        let read = |limit| read_session_log(&path, "claude", limit).unwrap();
+
+        fs::write(&path, row("a") + &row("b")).unwrap();
+        let first = read(200);
+        assert_eq!(texts(&first), ["a", "b"]);
+        assert!(Arc::ptr_eq(&first, &read(200)));
+        assert_eq!(texts(&read(1)), ["b"], "another limit is another answer");
+
+        let next = row("c");
+        let (half, rest) = next.split_at(next.len() / 2);
+        let append = |text: &str| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        };
+        append(half);
+        assert_eq!(texts(&read(200)), ["a", "b"]);
+        append(rest);
+        assert_eq!(texts(&read(200)), ["a", "b", "c"]);
+
+        let replaced = dir.path().join("new.jsonl");
+        fs::write(&replaced, row("x") + &row("y") + &row("z")).unwrap();
+        assert_eq!(
+            fs::metadata(&replaced).unwrap().len(),
+            fs::metadata(&path).unwrap().len()
+        );
+        fs::rename(&replaced, &path).unwrap();
+        assert_eq!(texts(&read(200)), ["x", "y", "z"]);
+    }
+
+    #[test]
     fn parses_open_question_review_and_multi_select_but_not_answered_scrollback() {
         let AskScreen::Question {
             question,
@@ -3819,6 +3864,70 @@ pub(crate) fn transcript_for_peer(
     session_transcript(agent_cli, session_id, cwd, limit).map_err(|e| e.message_for_peer())
 }
 
+/// What a session log says, as far as it depends on the log alone.
+struct SessionLogRead {
+    identity: FileIdentity,
+    len: u64,
+    limit: usize,
+    entries: Vec<Value>,
+    turn_open: Option<bool>,
+}
+
+const SESSION_READ_CACHE_LOGS: usize = 32;
+
+/// An open chat asks every second or two, and the rows of a long log take tens
+/// of milliseconds to turn into entries, so a log that did not grow is not
+/// read again.
+fn read_session_log(
+    path: &FsPath,
+    agent_cli: &str,
+    limit: usize,
+) -> Result<Arc<SessionLogRead>, ApiError> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<SessionLogRead>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    // Taken before the read: rows that land in between make the next length
+    // differ, so they are never missed.
+    let meta = fs::metadata(path).map_err(|e| {
+        ApiError::conflict(
+            "session_unavailable",
+            format!("cannot stat session log: {e}"),
+        )
+    })?;
+    let identity = FileIdentity {
+        device: meta.dev(),
+        inode: meta.ino(),
+    };
+    let len = meta.len();
+    let cached = cache.lock().unwrap().get(path).cloned();
+    if let Some(read) =
+        cached.filter(|read| read.identity == identity && read.len == len && read.limit == limit)
+    {
+        return Ok(read);
+    }
+    let lines = tail_json_lines(path)?;
+    let (mut entries, turn_open) = if agent_cli == "codex" {
+        (codex_entries(&lines), codex_turn_in_flight(&lines))
+    } else {
+        (claude_entries(&lines), claude_turn_in_flight(&lines))
+    };
+    if entries.len() > limit {
+        entries = entries.split_off(entries.len() - limit);
+    }
+    let read = Arc::new(SessionLogRead {
+        identity,
+        len,
+        limit,
+        entries,
+        turn_open,
+    });
+    let mut cache = cache.lock().unwrap();
+    if cache.len() >= SESSION_READ_CACHE_LOGS && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), read.clone());
+    Ok(read)
+}
+
 fn session_transcript(
     agent_cli: &str,
     session_id: Option<&str>,
@@ -3841,22 +3950,15 @@ fn session_transcript(
             ))
         }
     };
-    let lines = tail_json_lines(&path)?;
-    let mut entries = match agent_cli {
-        "claude" => claude_entries(&lines),
-        "codex" => codex_entries(&lines),
-        _ => Vec::new(),
-    };
-    if entries.len() > limit {
-        entries = entries.split_off(entries.len() - limit);
-    }
+    let read = read_session_log(&path, agent_cli, limit)?;
+    let entries = &read.entries;
     let in_flight = if agent_cli == "codex" {
-        codex_turn_in_flight(&lines)
+        read.turn_open
     } else {
-        claude_turn_in_flight(&lines)
+        read.turn_open
             .map(|open| open && log_is_fresh(&path, CLAUDE_OPEN_TURN_STALE))
     }
-    .unwrap_or_else(|| entries_in_flight(&entries));
+    .unwrap_or_else(|| entries_in_flight(entries));
     Ok(json!({
         "running": true,
         "thinking": false,
@@ -4965,6 +5067,16 @@ mod text_receipt_tests {
 struct TranscriptQuery {
     #[serde(default)]
     limit: Option<u32>,
+    /// The `revision` of the entries the caller already holds.
+    #[serde(default)]
+    have: Option<String>,
+}
+
+/// Names a list of entries by its content, so that it holds across a daemon
+/// that restarts and for entries that the app or another host sent.
+fn entries_revision(entries: &Value) -> String {
+    let bytes = serde_json::to_vec(entries).unwrap_or_default();
+    blake3::hash(&bytes).to_hex()[..32].to_string()
 }
 
 /// Structured conversation for a native agent or a terminal-backed Claude /
@@ -5052,7 +5164,10 @@ async fn transcript_handler(
         (value, Some(running))
     };
     let pick = |k: &str| result.get(k).cloned().unwrap_or(Value::Null);
-    Ok(Json(json!({
+    let entries = result.get("entries").cloned().unwrap_or_else(|| json!([]));
+    let revision = entries_revision(&entries);
+    let unchanged = q.have.as_deref() == Some(revision.as_str());
+    let mut body = json!({
         "surface_id": entry.surface_id,
         "kind": "agent",
         "terminal_backed": entry.kind == TargetKind::Pane,
@@ -5063,10 +5178,15 @@ async fn transcript_handler(
         "in_flight": pick("in_flight"),
         "summary": pick("summary"),
         "total": pick("total"),
-        "entries": result.get("entries").cloned().unwrap_or_else(|| json!([])),
+        "revision": revision,
         "captured_at": remote::now_unix(),
-    }))
-    .into_response())
+    });
+    if unchanged {
+        body["unchanged"] = Value::Bool(true);
+    } else {
+        body["entries"] = entries;
+    }
+    Ok(Json(body).into_response())
 }
 
 /// `kind=agent`: stop the agent's current turn (`team.interrupt`).

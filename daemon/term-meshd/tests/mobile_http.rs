@@ -1620,6 +1620,41 @@ async fn mesh_chat_keeps_an_uncertain_transport_attempt_reserved() {
 }
 
 #[tokio::test]
+async fn a_transcript_the_caller_already_holds_comes_without_its_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = FakeApp::spawn(dir.path());
+    let answer = |in_flight: bool, text: &str| {
+        json!({
+            "running": true, "thinking": false, "in_flight": in_flight, "summary": "working",
+            "total": 1, "entries": [{ "id": "e1", "kind": "answered", "text": text }]
+        })
+    };
+    app.reply("team.agent.transcript", answer(true, "hi"));
+    let h = start_tailscale().await;
+    expose(&h, &app, "panel-1", TargetKind::Agent, KeysPolicy::Safe).await;
+    let path = "/api/targets/panel-1/transcript";
+
+    let first = get(&h, path).await.json();
+    assert_eq!(first["entries"][0]["text"], "hi");
+    assert!(first.get("unchanged").is_none(), "{first}");
+    let revision = first["revision"].as_str().unwrap();
+    let have = format!("{path}?have={revision}");
+
+    app.reply("team.agent.transcript", answer(false, "hi"));
+    let same = get(&h, &have).await.json();
+    assert_eq!(same["unchanged"], true);
+    assert!(same.get("entries").is_none(), "{same}");
+    assert_eq!(same["revision"], revision);
+    assert_eq!(same["in_flight"], false, "the turn's state still comes");
+
+    app.reply("team.agent.transcript", answer(false, "hi there"));
+    let changed = get(&h, &have).await.json();
+    assert!(changed.get("unchanged").is_none(), "{changed}");
+    assert_eq!(changed["entries"][0]["text"], "hi there");
+    assert_ne!(changed["revision"], revision);
+}
+
+#[tokio::test]
 async fn agent_targets_take_turns_and_show_the_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let app = FakeApp::spawn(dir.path());

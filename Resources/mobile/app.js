@@ -1822,9 +1822,15 @@
   function refreshChat() {
     var t = state.selected;
     if (!t || !t.chat_capable) { return Promise.resolve(); }
-    return api('GET', '/api/targets/' + encodeURIComponent(t.surface_id) + '/transcript?limit=200')
+    var held = state.chatHeld && state.chatHeld.surface === t.surface_id ? state.chatHeld : null;
+    return api('GET', '/api/targets/' + encodeURIComponent(t.surface_id) + '/transcript?limit=200'
+      + (held ? '&have=' + encodeURIComponent(held.revision) : ''))
       .then(function (data) {
         if (!isCurrentTarget(t)) { return; }
+        // The daemon leaves out the entries that this page named as held.
+        if (data && data.unchanged) { data.entries = held.entries; }
+        state.chatHeld = data && data.revision
+          ? { surface: t.surface_id, revision: data.revision, entries: data.entries } : null;
         renderChat(data);
         state.lastError = null;
         if (t.kind === 'pane' && state.chatRunning && !isPaneReadOnly(t)) { refreshPrompt(t); }
