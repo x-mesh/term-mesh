@@ -1362,11 +1362,11 @@ fn peer_codex_session_provider(
 /// and a workspace holding only untouched panes is reclaimed once its Project
 /// is gone.
 fn send_mobile_input(
-    surface: &peer::surface::PtySurface,
+    surface: &std::sync::Arc<peer::surface::PtySurface>,
     bytes: &[u8],
 ) -> Result<serde_json::Value, String> {
     surface
-        .write_all(bytes)
+        .accept_input(bytes)
         .map_err(|e| format!("write failed: {e}"))?;
     if !bytes.is_empty() {
         surface.note_sent_input();

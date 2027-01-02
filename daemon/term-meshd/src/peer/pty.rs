@@ -657,39 +657,40 @@ pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
 /// well before this.
 const WRITE_RETRY_WAIT: Duration = Duration::from_millis(1);
 
-/// Wait until `master_fd` takes more input, or `limit` passes. A macOS PTY
+/// Wait until `master_fd` takes more input, or [`WRITE_RETRY_WAIT`] passes. A macOS PTY
 /// accepts about 1 KB per write, so a fixed 1 ms sleep after each refusal
 /// held large input to about 0.6 MB/s: a 4 MiB write took 6–7 s, against
 /// 0.4 s waiting on `POLLOUT`. The result is ignored: the caller writes
 /// again either way, and that write reports a hangup or a bad fd.
-fn wait_writable(master_fd: RawFd, limit: Duration) {
+pub(super) fn wait_writable(master_fd: RawFd) {
     let mut pollfd = libc::pollfd {
         fd: master_fd,
         events: libc::POLLOUT,
         revents: 0,
     };
     // Safety: one valid pollfd for the duration of the call.
-    unsafe { libc::poll(&mut pollfd, 1, limit.as_millis() as libc::c_int) };
+    unsafe { libc::poll(&mut pollfd, 1, WRITE_RETRY_WAIT.as_millis() as libc::c_int) };
 }
 
 pub fn write_all(master_fd: RawFd, bytes: &[u8]) -> io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
+        match write_some(master_fd, &bytes[offset..])? {
+            0 => wait_writable(master_fd),
+            n => offset += n,
+        }
+    }
+    Ok(())
+}
+
+/// One write of `bytes`, which must not be empty. `Ok(0)` means that the PTY
+/// takes no more input now.
+pub(super) fn write_some(master_fd: RawFd, bytes: &[u8]) -> io::Result<usize> {
+    loop {
         // Safety: libc::write on a valid fd with a valid buffer.
-        let n = unsafe {
-            libc::write(
-                master_fd,
-                bytes[offset..].as_ptr() as *const _,
-                bytes.len() - offset,
-            )
-        };
+        let n = unsafe { libc::write(master_fd, bytes.as_ptr() as *const _, bytes.len()) };
         if n > 0 {
-            #[cfg(all(test, feature = "path-bench"))]
-            if bytes == b"k" {
-                super::path_bench::wrote_key();
-            }
-            offset += n as usize;
-            continue;
+            return Ok(n as usize);
         }
         if n == 0 {
             return Err(io::Error::new(
@@ -700,14 +701,10 @@ pub fn write_all(master_fd: RawFd, bytes: &[u8]) -> io::Result<()> {
         let err = io::Error::last_os_error();
         match err.raw_os_error() {
             Some(libc::EINTR) => continue,
-            Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK => {
-                wait_writable(master_fd, WRITE_RETRY_WAIT);
-                continue;
-            }
+            Some(code) if code == libc::EAGAIN || code == libc::EWOULDBLOCK => return Ok(0),
             _ => return Err(err),
         }
     }
-    Ok(())
 }
 
 pub fn resize(master_fd: RawFd, cols: u16, rows: u16) -> io::Result<()> {

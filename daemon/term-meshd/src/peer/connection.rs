@@ -1787,7 +1787,6 @@ async fn reader_loop(
                     tracing::debug!("input for unattached surface {:?}", input.surface_id);
                     continue;
                 };
-                super::input_handoff::inherited_written(&input.surface_id).await;
                 match input.kind {
                     Some(peer_proto::v1::input::Kind::Keys(keys)) => {
                         // Typing marks this connection as the one driving the
@@ -1804,31 +1803,13 @@ async fn reader_loop(
                         // bridge. Mouse stays ignored for both kinds.
                         entry.surface.note_interactive_input();
                         entry.surface.note_input(size_requester);
-                        if let Err(e) = write_surface_input(entry.surface.clone(), keys).await {
-                            tracing::warn!("PTY write failed: {e}");
-                            send_surface_input_error(
-                                &outgoing_tx,
-                                &seq_counter,
-                                env.seq,
-                                &input.surface_id,
-                                &e,
-                            )
-                            .await?;
-                        }
+                        pass_on_input(&entry.surface, keys, &outgoing_tx, &seq_counter, env.seq)
+                            .await;
                     }
                     Some(peer_proto::v1::input::Kind::Paste(p)) => {
                         entry.surface.note_input(size_requester);
-                        if let Err(e) = write_surface_input(entry.surface.clone(), p.text).await {
-                            tracing::warn!("PTY paste-write failed: {e}");
-                            send_surface_input_error(
-                                &outgoing_tx,
-                                &seq_counter,
-                                env.seq,
-                                &input.surface_id,
-                                &e,
-                            )
-                            .await?;
-                        }
+                        pass_on_input(&entry.surface, p.text, &outgoing_tx, &seq_counter, env.seq)
+                            .await;
                     }
                     Some(peer_proto::v1::input::Kind::Mouse(_)) => {
                         // Mouse events need xterm-style encoding; defer to 2.3B-c.
@@ -3408,13 +3389,33 @@ pub(crate) fn random_peer_bytes(len: usize) -> Vec<u8> {
     out
 }
 
-pub(super) async fn write_surface_input(
-    surface: Arc<PtySurface>,
+/// Queue one input behind all earlier input for the surface, and resolve when
+/// the connection may read on. A shell that takes no input holds up neither
+/// this connection nor the next: what is left unread in the socket of one that
+/// ends would come after the next one's.
+async fn pass_on_input(
+    surface: &Arc<PtySurface>,
     bytes: Vec<u8>,
-) -> std::io::Result<()> {
-    tokio::task::spawn_blocking(move || surface.write_all(&bytes))
-        .await
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Interrupted, e.to_string()))?
+    tx: &mpsc::Sender<Envelope>,
+    seq_counter: &Arc<AtomicU64>,
+    input_seq: u64,
+) {
+    let (tx, seq_counter) = (tx.clone(), Arc::clone(seq_counter));
+    let (surface_id, runtime) = (
+        surface.surface_id.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    surface.send_input(bytes, move |written| {
+        let Err(error) = written else {
+            return;
+        };
+        tracing::warn!("surface input write failed: {error}");
+        runtime.spawn(async move {
+            let _ =
+                send_surface_input_error(&tx, &seq_counter, input_seq, &surface_id, &error).await;
+        });
+    });
+    surface.has_input_room().await;
 }
 
 /// Turn delivery failures must be visible to the viewer. In particular, a

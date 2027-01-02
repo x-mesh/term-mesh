@@ -1242,6 +1242,172 @@ struct PtyIo {
     wake: ReaderWake,
     park: Mutex<ReaderPark>,
     parked: Notify,
+    input: PtyInput,
+}
+
+/// Called with the outcome of one input.
+type InputDone = Box<dyn FnOnce(std::io::Result<()>) + Send>;
+
+/// Unwritten input at which a connection stops reading more. Running out of
+/// memory would cost every shell.
+const PTY_INPUT_LIMIT: usize = 4 * 1024 * 1024;
+
+/// How much of an input its sender's own thread writes. A child that keeps up
+/// with a large paste would otherwise hold a runtime thread for all of it.
+const PTY_INPUT_INLINE: usize = 16 * 1024;
+
+/// Input accepted for a PTY and not written yet, oldest first. Everything
+/// that viewers type goes through here, so that bytes reach the child in the
+/// order they were read, whichever connection they came from, and a handoff
+/// can carry on those the child has not taken.
+#[derive(Default)]
+struct PtyInput {
+    state: Mutex<PtyInputState>,
+    /// The queue fell below its limit, or a handoff parked it.
+    room: Notify,
+}
+
+#[derive(Default)]
+struct PtyInputState {
+    queue: VecDeque<(Vec<u8>, InputDone)>,
+    /// Bytes of the first input that are written.
+    written: usize,
+    /// Bytes in the queue that are not.
+    unwritten: usize,
+    /// A handoff holds the queue as it is.
+    parked: bool,
+    /// A thread is writing the queue out.
+    writer: bool,
+}
+
+impl PtyInputState {
+    fn push(&mut self, bytes: Vec<u8>, done: InputDone) {
+        self.unwritten += bytes.len();
+        self.queue.push_back((bytes, done));
+    }
+}
+
+impl PtyInput {
+    /// For the next image: what the previous one left unwritten.
+    fn carrying_on(bytes: Vec<u8>) -> Self {
+        let input = Self::default();
+        if !bytes.is_empty() {
+            input.push(
+                bytes,
+                Box::new(|written| {
+                    if let Err(error) = written {
+                        tracing::warn!("input left by the previous image: {error}");
+                    }
+                }),
+            );
+        }
+        input
+    }
+
+    fn state(&self) -> MutexGuard<'_, PtyInputState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, bytes: Vec<u8>, done: InputDone) {
+        self.state().push(bytes, done);
+    }
+
+    /// Write until the queue is empty, a handoff parks it, the PTY is full, or
+    /// about `limit` bytes are out. True when the PTY is full. Each write
+    /// happens under the lock, so a parked queue is exact at once.
+    fn write_some(&self, master_fd: RawFd, limit: usize) -> bool {
+        let mut total = 0;
+        while total < limit {
+            let mut state = self.state();
+            if state.parked {
+                return false;
+            }
+            let at = state.written;
+            let Some((bytes, _)) = state.queue.front() else {
+                return false;
+            };
+            let length = bytes.len();
+            let result = if at == length {
+                Ok(())
+            } else {
+                match pty::write_some(master_fd, &bytes[at..]) {
+                    Ok(0) => return true,
+                    Ok(n) => {
+                        total += n;
+                        let was_full = state.unwritten >= PTY_INPUT_LIMIT;
+                        state.written += n;
+                        state.unwritten -= n;
+                        if was_full && state.unwritten < PTY_INPUT_LIMIT {
+                            self.room.notify_waiters();
+                        }
+                        if state.written < length {
+                            continue;
+                        }
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                }
+            };
+            self.finish_first(state, result);
+        }
+        false
+    }
+
+    /// Take the first input off the queue and tell its sender.
+    fn finish_first(
+        &self,
+        mut state: MutexGuard<'_, PtyInputState>,
+        result: std::io::Result<()>,
+    ) -> bool {
+        let Some((bytes, done)) = state.queue.pop_front() else {
+            return false;
+        };
+        state.unwritten -= bytes.len() - state.written;
+        state.written = 0;
+        drop(state);
+        self.room.notify_waiters();
+        #[cfg(all(test, feature = "path-bench"))]
+        if bytes == b"k" {
+            super::path_bench::wrote_key();
+        }
+        done(result);
+        true
+    }
+
+    /// Resolves when a connection may read more input for this PTY. A handoff
+    /// resolves it too: the connection has to reach the point where it stops.
+    async fn has_room(&self) {
+        loop {
+            let room = self.room.notified();
+            tokio::pin!(room);
+            room.as_mut().enable();
+            {
+                let state = self.state();
+                if state.parked || state.unwritten < PTY_INPUT_LIMIT {
+                    return;
+                }
+            }
+            room.await;
+        }
+    }
+
+    fn park(&self) {
+        self.state().parked = true;
+        self.room.notify_waiters();
+    }
+
+    fn unwritten(&self) -> Vec<u8> {
+        let state = self.state();
+        let mut bytes = Vec::with_capacity(state.unwritten);
+        for (n, (input, _)) in state.queue.iter().enumerate() {
+            bytes.extend_from_slice(if n == 0 {
+                &input[state.written..]
+            } else {
+                input
+            });
+        }
+        bytes
+    }
 }
 
 #[derive(Default)]
@@ -2565,6 +2731,7 @@ impl PtySurface {
                 wake: ReaderWake::new()?,
                 park: Mutex::new(ReaderPark::default()),
                 parked: Notify::new(),
+                input: PtyInput::default(),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid: child.pid,
@@ -3679,11 +3846,120 @@ impl PtySurface {
         out
     }
 
-    pub fn write_all(&self, bytes: &[u8]) -> std::io::Result<()> {
+    /// Hand `bytes` to the child after all input accepted before. Does not wait
+    /// for a child that takes none; `done` hears how it went.
+    pub(super) fn send_input(
+        self: &Arc<Self>,
+        bytes: Vec<u8>,
+        done: impl FnOnce(std::io::Result<()>) + Send + 'static,
+    ) {
         match &self.io {
-            SurfaceIo::Pty(pty) => pty::write_all(pty.master_fd, bytes),
-            SurfaceIo::Agent(agent) => agent.input.push(bytes.to_vec()),
+            SurfaceIo::Pty(pty) => {
+                pty.input.push(bytes, Box::new(done));
+                self.write_input(pty);
+            }
+            SurfaceIo::Agent(agent) => done(agent.input.push(bytes)),
         }
+    }
+
+    /// [`PtySurface::send_input`] for a sender that waits for an answer: an
+    /// error when the input is not going to reach the child, so that it can be
+    /// sent again. A handoff refuses it, because the queue may already be
+    /// recorded for the next image.
+    pub fn accept_input(self: &Arc<Self>, bytes: &[u8]) -> std::io::Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let done = move |written| {
+            let _ = tx.send(written);
+        };
+        match &self.io {
+            SurfaceIo::Pty(pty) => {
+                {
+                    let mut state = pty.input.state();
+                    if state.parked || state.unwritten >= PTY_INPUT_LIMIT {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::WouldBlock,
+                            "the terminal takes no input now",
+                        ));
+                    }
+                    state.push(bytes.to_vec(), Box::new(done));
+                }
+                self.write_input(pty);
+            }
+            SurfaceIo::Agent(agent) => done(agent.input.push(bytes.to_vec())),
+        }
+        rx.try_recv().unwrap_or(Ok(()))
+    }
+
+    fn write_input(self: &Arc<Self>, pty: &PtyIo) {
+        if !pty.input.state().writer {
+            pty.input.write_some(pty.master_fd, PTY_INPUT_INLINE);
+            self.start_input_writer();
+        }
+    }
+
+    /// Resolves when this surface may be sent more input.
+    pub(super) async fn has_input_room(&self) {
+        if let Some(pty) = self.pty_io() {
+            pty.input.has_room().await;
+        }
+    }
+
+    /// Write out what is queued for the PTY on a thread of its own, unless one
+    /// does already.
+    fn start_input_writer(self: &Arc<Self>) {
+        let Some(pty) = self.pty_io() else {
+            return;
+        };
+        {
+            let mut state = pty.input.state();
+            if state.writer || state.parked || state.queue.is_empty() {
+                return;
+            }
+            state.writer = true;
+        }
+        let surface = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("pty-input".into())
+            .spawn(move || surface.run_input_writer());
+        if let Err(error) = spawned {
+            // The queue keeps the input; the next one starts a writer again.
+            tracing::error!("no thread to write PTY input: {error}");
+            pty.input.state().writer = false;
+        }
+    }
+
+    fn run_input_writer(&self) {
+        let Some(pty) = self.pty_io() else {
+            return;
+        };
+        loop {
+            if pty.input.write_some(pty.master_fd, usize::MAX) {
+                if self.dead.load(Ordering::Acquire) {
+                    // Nothing reads the other side any more.
+                    while pty.input.finish_first(
+                        pty.input.state(),
+                        Err(std::io::ErrorKind::BrokenPipe.into()),
+                    ) {}
+                } else {
+                    pty::wait_writable(pty.master_fd);
+                }
+                continue;
+            }
+            let mut state = pty.input.state();
+            if state.parked || state.queue.is_empty() {
+                state.writer = false;
+                return;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn write_all(self: &Arc<Self>, bytes: &[u8]) -> std::io::Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.send_input(bytes.to_vec(), move |written| {
+            let _ = tx.send(written);
+        });
+        rx.recv().expect("the outcome of an input")
     }
 
     pub fn exit_info(&self) -> SurfaceExitInfo {
@@ -4886,7 +5162,12 @@ impl PtySurface {
     ///
     /// Viewer-side state starts empty: no size requests, no subscribers.
     /// Viewers reconnect and resume from the sequence number they hold.
-    fn adopt(handoff: super::handoff::SurfaceHandoff) -> std::io::Result<Arc<Self>> {
+    /// `unwritten` is input that the previous image accepted and the child has
+    /// yet to take; it goes ahead of any other.
+    fn adopt(
+        handoff: super::handoff::SurfaceHandoff,
+        unwritten: Vec<u8>,
+    ) -> std::io::Result<Arc<Self>> {
         let fd = handoff.master_fd;
         // Safety: fcntl on an integer; a stale or reused number fails here or
         // at the tty check instead of being read as a PTY.
@@ -4966,6 +5247,7 @@ impl PtySurface {
                 wake: ReaderWake::new()?,
                 park: Mutex::new(ReaderPark::default()),
                 parked: Notify::new(),
+                input: PtyInput::carrying_on(unwritten),
             }),
             child: Mutex::new(ChildLifecycle {
                 pid: handoff.pid,
@@ -4978,6 +5260,7 @@ impl PtySurface {
             reap_owners: AtomicUsize::new(0),
         });
         Self::start_pty_reader(surface.clone(), tx, filter);
+        surface.start_input_writer();
         Ok(surface)
     }
 }
@@ -5021,10 +5304,38 @@ impl PtyManager {
         result
     }
 
-    /// Start every parked reader again. For a handoff that did not happen.
+    /// Stop writing to every PTY and keep what is accepted from here on, so
+    /// that no connection waits for a child. [`PtyManager::unwritten_input`]
+    /// is exact once the connections have stopped.
+    pub fn park_input(&self) {
+        for surface in self.list() {
+            if let Some(pty) = surface.pty_io() {
+                pty.input.park();
+            }
+        }
+    }
+
+    /// Per surface, the input that its child has not taken.
+    pub fn unwritten_input(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.list()
+            .into_iter()
+            .filter(|surface| surface.is_live())
+            .filter_map(|surface| {
+                let bytes = surface.pty_io()?.input.unwritten();
+                (!bytes.is_empty()).then(|| (surface.surface_id.clone(), bytes))
+            })
+            .collect()
+    }
+
+    /// Start every parked reader and input queue again. For a handoff that did
+    /// not happen.
     pub fn resume_after_handoff(&self) {
         for surface in self.list() {
             surface.resume_reader();
+            if let Some(pty) = surface.pty_io() {
+                pty.input.state().parked = false;
+                surface.start_input_writer();
+            }
         }
     }
 
@@ -5104,6 +5415,8 @@ impl PtyManager {
             ensured,
             agents,
             activity,
+            // Known once the connections have stopped.
+            unwritten_input: Vec::new(),
         })
     }
 
@@ -5177,13 +5490,15 @@ impl PtyManager {
         if !handoff.instance_id.is_empty() {
             manager.instance_id = handoff.instance_id;
         }
+        let mut unwritten: HashMap<_, _> = handoff.unwritten_input.into_iter().collect();
         let pty = handoff.surfaces.into_iter().map(|surface| {
+            let unwritten = unwritten.remove(&surface.surface_id).unwrap_or_default();
             (
                 surface.surface_id.clone(),
                 surface.spec.clone(),
                 surface.lifetime,
                 None,
-                PtySurface::adopt(surface),
+                PtySurface::adopt(surface, unwritten),
             )
         });
         let agents = handoff.agents.into_iter().map(|agent| {
@@ -11655,6 +11970,54 @@ mod tests {
         handoff_wait("the child's exit", || !surface.is_live()).await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parked_input_queue_keeps_what_it_accepts_until_it_resumes() {
+        let (manager, surface) =
+            handoff_manager("handoff-input", "stty raw -echo; echo ready; exec cat");
+        let shows = |text: &str| {
+            let text = text.as_bytes().to_vec();
+            let surface = surface.clone();
+            move || ring_bytes(&surface).ends_with(&text)
+        };
+        handoff_wait("the child", shows("ready\n")).await;
+        surface.accept_input(b"one").expect("first input");
+        handoff_wait("the first input", shows("one")).await;
+
+        manager.park_input();
+        let refused = surface.accept_input(b"refused").expect_err("parked");
+        assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+        surface.send_input(b"two".to_vec(), |_| {});
+        surface.has_input_room().await;
+        assert_eq!(
+            manager.unwritten_input(),
+            [(surface.surface_id.clone(), b"two".to_vec())]
+        );
+
+        manager.resume_after_handoff();
+        surface.send_input(b"three".to_vec(), |_| {});
+        handoff_wait("the rest", shows("onetwothree")).await;
+        assert!(manager.unwritten_input().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_child_that_takes_no_input_bounds_what_is_queued_for_it() {
+        let (manager, surface) =
+            handoff_manager("handoff-input-full", "stty raw -echo; exec sleep 600");
+        surface.send_input(vec![b'x'; PTY_INPUT_LIMIT + 1024 * 1024], |_| {});
+        let room = tokio::time::timeout(Duration::from_millis(200), surface.has_input_room());
+        assert!(room.await.is_err(), "the queue is over its limit");
+        assert!(surface.accept_input(b"more").is_err());
+        let waiting = tokio::spawn({
+            let surface = surface.clone();
+            async move { surface.has_input_room().await }
+        });
+        manager.park_input();
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("a handoff lets the connection go on")
+            .expect("join");
+    }
+
     /// A handoff that is called off (the new binary refused the trial, or
     /// `exec` failed) must leave the old image as it was: same readers'
     /// position, no gap, nothing reported finished.
@@ -11968,6 +12331,7 @@ mod tests {
             ensured: vec![],
             agents: vec![],
             activity: vec![],
+            unwritten_input: vec![],
         };
         let adopted = PtyManager::adopt(handoff);
         assert!(adopted.list().is_empty());
