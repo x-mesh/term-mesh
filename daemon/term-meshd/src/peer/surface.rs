@@ -3944,12 +3944,8 @@ impl PtySurface {
 
     fn spawn_input_writer(self: &Arc<Self>, pty: &PtyIo) -> std::io::Result<()> {
         #[cfg(test)]
-        if pty
-            .input
-            .refused_writers
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
-            .is_ok()
-        {
+        if pty.input.refused_writers.load(Ordering::Acquire) > 0 {
+            pty.input.refused_writers.fetch_sub(1, Ordering::AcqRel);
             return Err(std::io::ErrorKind::WouldBlock.into());
         }
         #[cfg(not(test))]
