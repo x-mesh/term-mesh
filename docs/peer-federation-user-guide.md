@@ -120,6 +120,7 @@ Connection state mirroring:
 A remote pane (relay pane) shows a host shell or a host agent in one of
 your own workspaces, next to local panes. The **Remote Work** list in the
 sidebar shows each remote pane of the workspace.
+To hide or show this list, select **View > Toggle Remote Work List**.
 
 The app writes the host output of a relay pane directly into the pane. No
 relay helper process and no second PTY are in the path. A new daemon-owned

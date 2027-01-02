@@ -67,7 +67,7 @@ final class WorkspaceRetrievalStore: ObservableObject {
 
     var listedPanes: [WorkspaceRemotePaneRecord] { Self.listedPanes(panes) }
 
-    /// The Remote Work rows and their bar. This Mac's panes stay in `panes`
+    /// The Remote Work rows. This Mac's panes stay in `panes`
     /// so their exits and activity are still recorded.
     nonisolated static func listedPanes(_ panes: [WorkspaceRemotePaneRecord]) -> [WorkspaceRemotePaneRecord] {
         panes.filter { !$0.isOnThisMac }
