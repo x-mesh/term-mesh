@@ -29,6 +29,10 @@ pub const VERSION: u32 = 3;
 /// then still be replaced by one from before this version.
 pub const VERSION_WITH_INPUT: u32 = 4;
 
+/// [`VERSION_WITH_INPUT`] with [`ManagerHandoff::viewer_unread`] at the end,
+/// written on the same terms.
+pub const VERSION_WITH_VIEWER_UNREAD: u32 = 5;
+
 /// The oldest version [`decode`] still reads. Version 1 is what an image
 /// from before agent surfaces could be handed over writes; it is the same
 /// layout without the agent section at the end. Version 2 is version 3
@@ -116,6 +120,9 @@ pub struct ManagerHandoff {
     /// Per PTY surface, input accepted from viewers that its child has not
     /// taken yet. Empty in a file older than version 4.
     pub unwritten_input: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Per viewer connection handed over, by descriptor, the part of a frame
+    /// already read from it. Empty in a file older than version 5.
+    pub viewer_unread: Vec<(i32, Vec<u8>)>,
 }
 
 impl ManagerHandoff {
@@ -227,7 +234,7 @@ impl std::fmt::Display for DecodeError {
             DecodeError::NotAHandoff => write!(f, "not a term-meshd handoff file"),
             DecodeError::Version(found) => write!(
                 f,
-                "handoff format version {found}; this daemon reads versions {OLDEST_READABLE} to {VERSION_WITH_INPUT}"
+                "handoff format version {found}; this daemon reads versions {OLDEST_READABLE} to {VERSION_WITH_VIEWER_UNREAD}"
             ),
             DecodeError::Truncated => write!(f, "handoff file is truncated"),
             DecodeError::Invalid(what) => write!(f, "handoff file has an invalid {what}"),
@@ -455,11 +462,14 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
     let mut w = Writer(Vec::new());
     w.0.extend_from_slice(MAGIC);
     let handoff = &daemon.manager;
-    w.u32(if handoff.unwritten_input.is_empty() {
-        VERSION
-    } else {
+    let version = if !handoff.viewer_unread.is_empty() {
+        VERSION_WITH_VIEWER_UNREAD
+    } else if !handoff.unwritten_input.is_empty() {
         VERSION_WITH_INPUT
-    });
+    } else {
+        VERSION
+    };
+    w.u32(version);
     w.bytes(&handoff.instance_id);
     w.u64(handoff.surfaces.len() as u64);
     for s in &handoff.surfaces {
@@ -565,11 +575,18 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
         w.opt(a.detached_at_ms.as_ref(), |w, v| w.u64(*v));
         w.opt(a.last_input_unix_ms.as_ref(), |w, v| w.u64(*v));
     }
-    if !handoff.unwritten_input.is_empty() {
+    if version >= VERSION_WITH_INPUT {
         w.u64(handoff.unwritten_input.len() as u64);
         for (surface_id, input) in &handoff.unwritten_input {
             w.bytes(surface_id);
             w.bytes(input);
+        }
+    }
+    if version >= VERSION_WITH_VIEWER_UNREAD {
+        w.u64(handoff.viewer_unread.len() as u64);
+        for (fd, unread) in &handoff.viewer_unread {
+            w.i32(*fd);
+            w.bytes(unread);
         }
     }
     w.0
@@ -639,7 +656,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
         return Err(DecodeError::NotAHandoff);
     }
     let version = r.u32()?;
-    if !(OLDEST_READABLE..=VERSION_WITH_INPUT).contains(&version) {
+    if !(OLDEST_READABLE..=VERSION_WITH_VIEWER_UNREAD).contains(&version) {
         return Err(DecodeError::Version(version));
     }
     let instance_id = r.bytes()?;
@@ -757,6 +774,12 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
             unwritten_input.push((r.bytes()?, r.bytes()?));
         }
     }
+    let mut viewer_unread = Vec::new();
+    if version >= VERSION_WITH_VIEWER_UNREAD {
+        for _ in 0..r.count()? {
+            viewer_unread.push((r.i32()?, r.bytes()?));
+        }
+    }
     if r.at != bytes.len() {
         return Err(DecodeError::Invalid("trailing bytes"));
     }
@@ -769,6 +792,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
             agents,
             activity,
             unwritten_input,
+            viewer_unread,
         },
         workspaces,
         ephemeral_counter,
@@ -925,6 +949,7 @@ pub(crate) mod tests {
                 },
             ],
             unwritten_input: vec![],
+            viewer_unread: vec![],
         }
     }
 
@@ -991,6 +1016,7 @@ pub(crate) mod tests {
                 agents: vec![],
                 activity: vec![],
                 unwritten_input: vec![],
+                viewer_unread: vec![],
             },
             workspaces: vec![WorkspaceHandoff {
                 id: vec![4; 16],
@@ -1056,6 +1082,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_a_handoff_with_viewer_unread_is_written_as_version_5() {
+        let mut handoff = sample();
+        handoff.manager.viewer_unread = vec![(21, b"half a fr\xff".to_vec())];
+        for input in [vec![], vec![(vec![1; 16], b"typed".to_vec())]] {
+            handoff.manager.unwritten_input = input;
+            let bytes = encode(&handoff);
+            assert_eq!(version_of(&bytes), Ok(5));
+            assert_eq!(decode(&bytes).as_ref(), Ok(&handoff));
+            for cut in 0..bytes.len() {
+                assert!(decode(&bytes[..cut]).is_err(), "cut at {cut}");
+            }
+        }
+    }
+
+    #[test]
     fn the_fds_of_a_handoff_are_every_master_and_every_open_pipe() {
         // stderr_fd -1 stands for a pipe already closed.
         assert_eq!(sample_manager().fds(), vec![9, 12, 13]);
@@ -1070,10 +1111,10 @@ pub(crate) mod tests {
     #[test]
     fn another_version_is_refused_by_name() {
         let mut bytes = encode(&sample());
-        bytes[8..12].copy_from_slice(&(VERSION_WITH_INPUT + 1).to_le_bytes());
+        bytes[8..12].copy_from_slice(&(VERSION_WITH_VIEWER_UNREAD + 1).to_le_bytes());
         assert_eq!(
             decode(&bytes),
-            Err(DecodeError::Version(VERSION_WITH_INPUT + 1))
+            Err(DecodeError::Version(VERSION_WITH_VIEWER_UNREAD + 1))
         );
         bytes[8..12].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(decode(&bytes), Err(DecodeError::Version(0)));
@@ -1105,6 +1146,7 @@ pub(crate) mod tests {
                 agents: vec![],
                 activity: vec![],
                 unwritten_input: vec![],
+                viewer_unread: vec![],
             },
             workspaces: vec![],
             ephemeral_counter: 0,
