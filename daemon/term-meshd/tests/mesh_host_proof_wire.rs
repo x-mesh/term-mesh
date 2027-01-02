@@ -163,7 +163,7 @@ async fn lookup(stream: &mut UnixStream, seq: u64, spoofed_fingerprint: &str) ->
 async fn start_fixture(root: &Path) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
     let control = root.join("control.sock");
     let peer = root.join("peer.sock");
-    let _daemon = Fixture::new(
+    let mut daemon = Fixture::new(
         Command::new(env!("CARGO_BIN_EXE_term-meshd"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -184,10 +184,13 @@ async fn start_fixture(root: &Path) -> (Fixture, std::path::PathBuf, std::path::
     // succeeds says that the daemon is up.
     for socket in [&control, &peer] {
         while UnixStream::connect(socket).await.is_err() {
+            if let Some(status) = daemon.child.try_wait().unwrap() {
+                panic!("the daemon exited before it listened: {status}");
+            }
             sleep(Duration::from_millis(20)).await;
         }
     }
-    (_daemon, control, peer)
+    (daemon, control, peer)
 }
 
 #[tokio::test]
