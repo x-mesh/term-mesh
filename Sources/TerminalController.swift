@@ -1086,9 +1086,9 @@ class TerminalController {
         case "surface.health":
             return v2Result(id: id, self.v2SurfaceHealth(params: params))
         case "surface.send_text":
-            return v2Result(id: id, self.v2SurfaceSendText(params: params))
+            return v2Once(method: method, params: params, id: id) { self.v2SurfaceSendText(params: params) }
         case "surface.send_turn":
-            return v2Result(id: id, self.v2SurfaceSendTurn(params: params))
+            return v2Once(method: method, params: params, id: id) { self.v2SurfaceSendTurn(params: params) }
         case "surface.send_key":
             return v2Result(id: id, self.v2SurfaceSendKey(params: params))
         case "surface.clear_history":
@@ -3238,9 +3238,13 @@ class TerminalController {
         case "team.destroy":
             return await asyncTeamDestroy(params: params, id: id)
         case "team.send":
-            return await asyncTeamSend(params: params, id: id)
+            return await v2OnceAsync(method: method, params: params, id: id) {
+                await asyncTeamSend(params: params, id: id)
+            }
         case "team.mesh.send":
-            return await asyncTeamMeshRoute(params: params, id: id)
+            return await v2OnceAsync(method: method, params: params, id: id) {
+                await asyncTeamMeshRoute(params: params, id: id)
+            }
         case "team.mesh.reply.send":
             return await asyncTeamMeshReplySend(params: params, id: id)
         case MeshAppRoute.forwardMethod:
