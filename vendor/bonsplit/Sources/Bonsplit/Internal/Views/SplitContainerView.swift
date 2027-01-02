@@ -535,8 +535,10 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                             // resized this one since, which can leave the
                             // second pane with no width at all, and another
                             // split can have given this one a new ratio.
+                            // The coordinator's split, because a pane that closed
+                            // during the slide can have put another split here.
                             if let splitView = context.coordinator.splitView {
-                                context.coordinator.syncPosition(splitState.dividerPosition, in: splitView)
+                                context.coordinator.syncPosition(context.coordinator.splitState.dividerPosition, in: splitView)
                             }
                             if holdsContent {
                                 controller.splitEntryHoldEnded(holdId)
