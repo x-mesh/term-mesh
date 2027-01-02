@@ -296,8 +296,8 @@ pub fn note_adopted(surfaces: usize) {
     let _ = ADOPTED_SURFACES.set(surfaces);
 }
 
-/// A handoff file's contents. Mapped, because reading hundreds of megabytes
-/// of history into a buffer first would double the time it takes.
+/// A handoff file's contents. Mapped, so that hundreds of megabytes of
+/// history are copied once, into the surfaces, and not into a buffer first.
 fn map_file(path: &Path) -> std::io::Result<memmap2::Mmap> {
     let file = std::fs::File::open(path)?;
     // Safety: the daemon that wrote this private file waits for this process
