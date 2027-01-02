@@ -325,7 +325,7 @@ fn upgrade_codec() {
         h.manager.surfaces.push(template);
         let a = ALLOC.load(Relaxed);
         let t = Instant::now();
-        crate::live_upgrade::write_private(std::path::Path::new(&file), &handoff::encode(&h))
+        crate::live_upgrade::write_private(std::path::Path::new(&file), &handoff::encode_parts(&h))
             .unwrap();
         println!(
             "encode_write_fsync_ns={} process_alloc_requested_bytes={}",

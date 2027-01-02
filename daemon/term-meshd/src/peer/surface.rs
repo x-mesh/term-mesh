@@ -5185,6 +5185,38 @@ impl PtySurface {
         Ok(surface)
     }
 
+    /// The screen model a handed over surface goes on with.
+    fn adopted_screen(handoff: &super::handoff::SurfaceHandoff) -> std::io::Result<ScreenModel> {
+        let screen = handoff
+            .screen
+            .as_ref()
+            .and_then(
+                |screen| match ScreenModel::from_state(&screen.state, screen.fed_through) {
+                    Ok(model) => Some(model),
+                    Err(error) => {
+                        tracing::warn!(
+                            "surface {}: screen state not readable ({error}); rebuilding from the replay ring",
+                            hex_short(&handoff.surface_id)
+                        );
+                        None
+                    }
+                },
+            );
+        match screen {
+            Some(screen) => Ok(screen),
+            None => {
+                // Approximate: the ring may have dropped its oldest bytes,
+                // and it does not record resizes.
+                let mut model = ScreenModel::new(handoff.cols, handoff.rows)?;
+                for (seq, bytes) in &handoff.replay {
+                    model.feed(bytes, seq + bytes.len() as u64);
+                }
+                model.fed_through = handoff.byte_seq;
+                Ok(model)
+            }
+        }
+    }
+
     /// Take over a PTY and child the previous image of this process left in
     /// `handoff`. The master fd is open in this process and the child is this
     /// process's child, because `exec` keeps both.
@@ -5195,6 +5227,7 @@ impl PtySurface {
     /// yet to take; it goes ahead of any other.
     fn adopt(
         handoff: super::handoff::SurfaceHandoff,
+        screen: std::io::Result<ScreenModel>,
         unwritten: Vec<u8>,
     ) -> std::io::Result<Arc<Self>> {
         let fd = handoff.master_fd;
@@ -5211,34 +5244,7 @@ impl PtySurface {
         unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
         pty::set_nonblocking(fd)?;
 
-        let screen = handoff
-            .screen
-            .as_ref()
-            .and_then(
-                |screen| match ScreenModel::from_state(&screen.state, screen.fed_through) {
-                    Ok(model) => Some(model),
-                    Err(error) => {
-                        tracing::warn!(
-                            "surface {}: screen state not readable ({error}); rebuilding from the replay ring",
-                            hex_short(&handoff.surface_id)
-                        );
-                        None
-                    }
-                },
-            );
-        let screen = match screen {
-            Some(screen) => screen,
-            None => {
-                // Approximate: the ring may have dropped its oldest bytes,
-                // and it does not record resizes.
-                let mut model = ScreenModel::new(handoff.cols, handoff.rows)?;
-                for (seq, bytes) in &handoff.replay {
-                    model.feed(bytes, seq + bytes.len() as u64);
-                }
-                model.fed_through = handoff.byte_seq;
-                model
-            }
-        };
+        let screen = screen?;
         let mut replay = ReplayBuffer::default();
         for (seq, bytes) in handoff.replay {
             replay.bytes += bytes.len();
@@ -5372,7 +5378,7 @@ impl PtyManager {
         &self,
         replay_limit: usize,
     ) -> Result<super::handoff::ManagerHandoff, HandoffRefusal> {
-        let mut surfaces = Vec::new();
+        let mut shells = Vec::new();
         let mut agents = Vec::new();
         for surface in self.list() {
             if !surface.is_live() {
@@ -5390,10 +5396,14 @@ impl PtyManager {
             if screen_engine() == ScreenEngine::Vt100 {
                 return Err(HandoffRefusal::Vt100Screen);
             }
-            if let Some(handoff) = surface.handoff(spec, lifetime, replay_limit) {
-                surfaces.push(handoff);
-            }
+            shells.push((surface, spec, lifetime));
         }
+        let surfaces: Vec<_> = super::handoff::in_parallel(&shells, |(surface, spec, lifetime)| {
+            surface.handoff(spec.clone(), *lifetime, replay_limit)
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         let carried: BTreeSet<&Vec<u8>> = surfaces
             .iter()
             .map(|s| &s.surface_id)
@@ -5486,7 +5496,7 @@ impl PtyManager {
         if screen_engine() == ScreenEngine::Vt100 {
             return Err(HandoffRefusal::Vt100Screen.to_string());
         }
-        for surface in &handoff.surfaces {
+        super::handoff::in_parallel(&handoff.surfaces, |surface| {
             if let Some(screen) = &surface.screen {
                 ScreenModel::from_state(&screen.state, screen.fed_through).map_err(|error| {
                     format!(
@@ -5503,8 +5513,10 @@ impl PtyManager {
                         surface.filter_state
                     )
                 })?;
-        }
-        Ok(())
+            Ok(())
+        })
+        .into_iter()
+        .collect()
     }
 
     /// A manager that carries on from the previous image of this process:
@@ -5521,16 +5533,21 @@ impl PtyManager {
             manager.instance_id = handoff.instance_id;
         }
         let mut unwritten: HashMap<_, _> = handoff.unwritten_input.into_iter().collect();
-        let pty = handoff.surfaces.into_iter().map(|surface| {
-            let unwritten = unwritten.remove(&surface.surface_id).unwrap_or_default();
-            (
-                surface.surface_id.clone(),
-                surface.spec.clone(),
-                surface.lifetime,
-                None,
-                PtySurface::adopt(surface, unwritten),
-            )
-        });
+        let screens = super::handoff::in_parallel(&handoff.surfaces, PtySurface::adopted_screen);
+        let pty = handoff
+            .surfaces
+            .into_iter()
+            .zip(screens)
+            .map(|(surface, screen)| {
+                let unwritten = unwritten.remove(&surface.surface_id).unwrap_or_default();
+                (
+                    surface.surface_id.clone(),
+                    surface.spec.clone(),
+                    surface.lifetime,
+                    None,
+                    PtySurface::adopt(surface, screen, unwritten),
+                )
+            });
         let agents = handoff.agents.into_iter().map(|agent| {
             (
                 agent.surface_id.clone(),

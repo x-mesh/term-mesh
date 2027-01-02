@@ -232,7 +232,7 @@ pub fn take_inherited_env() {
 /// leave shells and agents nobody can reach.
 pub fn adopt_inherited() -> Option<DaemonHandoff> {
     let inherited = INHERITED.get()?.lock().ok()?.take()?;
-    let read = std::fs::read(&inherited.path);
+    let read = map_file(&inherited.path);
     let _ = std::fs::remove_file(&inherited.path);
     let decoded = read
         .map_err(|error| error.to_string())
@@ -296,10 +296,19 @@ pub fn note_adopted(surfaces: usize) {
     let _ = ADOPTED_SURFACES.set(surfaces);
 }
 
+/// A handoff file's contents. Mapped, so that hundreds of megabytes of
+/// history are copied once, into the surfaces, and not into a buffer first.
+fn map_file(path: &Path) -> std::io::Result<memmap2::Mmap> {
+    let file = std::fs::File::open(path)?;
+    // Safety: the daemon that wrote this private file waits for this process
+    // or has become it, so nothing changes the file while it is mapped.
+    unsafe { memmap2::Mmap::map(&file) }
+}
+
 /// `term-meshd --check-handoff <file>`: can this binary carry on from that
 /// file? Reads only; starts nothing.
 pub fn check_file(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = map_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let handoff = handoff::decode(&bytes).map_err(|error| error.to_string())?;
     let version = handoff::version_of(&bytes).map_err(|error| error.to_string())?;
     crate::peer::surface::init_screen_engine_from_env()?;
@@ -390,8 +399,13 @@ fn handoff_path() -> PathBuf {
 }
 
 /// The file holds terminal contents, so it is the owner's alone.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+///
+/// The system must take all of it, so that a full disk shows here. It need
+/// not survive a power loss, which ends the shells too: `sync_all` would
+/// also wait for the drive on macOS, with every shell stopped.
+pub(crate) fn write_private(path: &Path, parts: &[impl AsRef<[u8]>]) -> std::io::Result<()> {
     use std::io::Write;
+    use std::os::fd::AsRawFd;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -401,8 +415,11 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    for part in parts {
+        file.write_all(part.as_ref())?;
+    }
+    // Safety: fsync on a descriptor this function owns.
+    fd_call(|| unsafe { libc::fsync(file.as_raw_fd()) }).map(drop)
 }
 
 /// What tells one file at a path from another put there later: a rename
@@ -670,7 +687,7 @@ pub async fn replace_image(
         Ok(trial) => trial,
         Err(refusal) => return refusal.to_string(),
     };
-    if let Err(error) = write_private(file, &handoff::encode(&trial)) {
+    if let Err(error) = write_private(file, &handoff::encode_parts(&trial)) {
         return format!("handoff file {}: {error}", file.display());
     }
     drop(trial);
@@ -720,7 +737,7 @@ pub async fn replace_image(
     let stopped_at = std::time::Instant::now();
     let written = match blocker().or_else(|| changed_since_check(&binary, &checked)) {
         Some(blocker) => Err(blocker),
-        None => write_private(file, &handoff::encode(&handoff))
+        None => write_private(file, &handoff::encode_parts(&handoff))
             .map_err(|error| format!("handoff file {}: {error}", file.display())),
     };
     let error = match written {
@@ -965,7 +982,7 @@ mod tests {
         let path = dir.path().join("state").join("handoff.bin");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"left by an earlier attempt").unwrap();
-        write_private(&path, b"contents").unwrap();
+        write_private(&path, &[b"contents"]).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"contents");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
