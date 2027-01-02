@@ -30,18 +30,30 @@ const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 /// Linux refuses an `exec` with a longer environment string than 128 KiB, and
 /// that would cost the whole replacement.
 const RECORD_LIMIT: usize = 96 * 1024;
+/// Bytes read from all connections together that go into the handoff file. The
+/// shells wait while it is written, so it holds a few of the largest frames and
+/// not one for every connection.
+const UNREAD_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
     fd: i32,
     surfaces: Vec<String>,
     unread: String,
+    /// Length of what the handoff file holds in place of `unread`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    unread_in_file: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 struct Held {
     socket: OwnedFd,
     surfaces: Vec<String>,
     unread: Vec<u8>,
+    unread_in_file: usize,
 }
 
 type Slot = Mutex<Option<Held>>;
@@ -90,6 +102,7 @@ impl Gate {
                     socket,
                     surfaces: surfaces.map(hex::encode).collect(),
                     unread: unread.to_vec(),
+                    unread_in_file: 0,
                 });
             }
             Err(error) => tracing::warn!("viewer connection not handed over: {error}"),
@@ -145,6 +158,27 @@ pub(crate) async fn hold() -> Hold {
 }
 
 impl Hold {
+    /// Move what was read from each connection into the handoff file, which
+    /// [`restore_unread`] gives back. Only for an image that reads it there.
+    pub(crate) fn take_unread(&mut self) -> Vec<(i32, Vec<u8>)> {
+        let mut taken = Vec::new();
+        let mut size = 0;
+        self.0.retain_mut(|held| {
+            let length = held.unread.len();
+            if length > UNREAD_LIMIT - size {
+                tracing::warn!("viewer connection not handed over: {length} bytes read from it");
+                return false;
+            }
+            size += length;
+            if length > 0 {
+                held.unread_in_file = length;
+                taken.push((held.socket.as_raw_fd(), std::mem::take(&mut held.unread)));
+            }
+            true
+        });
+        taken
+    }
+
     /// Let the held sockets through the `exec` and name them for the next
     /// image. `None` when there are none.
     pub(crate) fn pass_on(&self) -> Option<String> {
@@ -156,6 +190,7 @@ impl Hold {
                 fd,
                 surfaces: held.surfaces.clone(),
                 unread: hex::encode(&held.unread),
+                unread_in_file: held.unread_in_file,
             };
             let length = serde_json::to_string(&record).map_or(usize::MAX, |json| json.len() + 1);
             if length > RECORD_LIMIT - size {
@@ -204,10 +239,30 @@ pub(crate) fn take_inherited_env() {
                 socket,
                 surfaces: record.surfaces,
                 unread,
+                unread_in_file: record.unread_in_file,
             },
             record.fd,
         ));
     }
+}
+
+/// Give the inherited connections what [`Hold::take_unread`] put in the handoff
+/// file.
+pub(crate) fn restore_unread(unread: Vec<(i32, Vec<u8>)>) {
+    let mut inherited = INHERITED.lock().unwrap();
+    for (fd, unread) in unread {
+        if let Some((held, _)) = inherited.iter_mut().find(|(_, held_fd)| *held_fd == fd) {
+            held.unread = unread;
+        }
+    }
+    // Without its beginning, the rest of a frame would be read as frames.
+    inherited.retain(|(held, _)| {
+        let whole = held.unread_in_file == 0 || held.unread_in_file == held.unread.len();
+        if !whole {
+            tracing::warn!("viewer's last input: the handoff lacks the part already read");
+        }
+        whole
+    });
 }
 
 /// Close the inherited connections, for a daemon that has no shells to give

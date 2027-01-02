@@ -5446,6 +5446,7 @@ impl PtyManager {
             activity,
             // Known once the connections have stopped.
             unwritten_input: Vec::new(),
+            viewer_unread: Vec::new(),
         })
     }
 
@@ -12380,6 +12381,7 @@ mod tests {
             agents: vec![],
             activity: vec![],
             unwritten_input: vec![],
+            viewer_unread: vec![],
         };
         let adopted = PtyManager::adopt(handoff);
         assert!(adopted.list().is_empty());

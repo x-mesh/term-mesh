@@ -238,7 +238,8 @@ pub fn adopt_inherited() -> Option<DaemonHandoff> {
         .map_err(|error| error.to_string())
         .and_then(|bytes| handoff::decode(&bytes).map_err(|error| error.to_string()));
     match decoded {
-        Ok(handoff) => {
+        Ok(mut handoff) => {
+            input_handoff::restore_unread(std::mem::take(&mut handoff.manager.viewer_unread));
             tracing::info!(
                 "carrying on from the previous daemon image: {} surface(s), {} agent surface(s), {} workspace(s)",
                 handoff.manager.surfaces.len(),
@@ -304,7 +305,7 @@ pub fn check_file(path: &Path) -> Result<String, String> {
     crate::peer::surface::init_screen_engine_from_env()?;
     PtyManager::check_handoff(&handoff.manager)?;
     Ok(format!(
-        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) viewer-input-v1 unwritten-input-v1 control-listener-v1",
+        "{}{}: {} surface(s), {} agent surface(s), {} workspace(s) viewer-input-v1 unwritten-input-v1 viewer-unread-v1 control-listener-v1",
         handoff::CHECK_OK,
         version,
         handoff.manager.surfaces.len(),
@@ -447,6 +448,7 @@ struct Supports {
     control_listener: bool,
     viewer_input: bool,
     unwritten_input: bool,
+    viewer_unread: bool,
 }
 
 async fn check_with(binary: &Path, file: &Path) -> Result<Supports, String> {
@@ -471,6 +473,7 @@ async fn check_with(binary: &Path, file: &Path) -> Result<Supports, String> {
             control_listener: line.ends_with(" control-listener-v1"),
             viewer_input: line.contains(" viewer-input-v1"),
             unwritten_input: line.contains(" unwritten-input-v1"),
+            viewer_unread: line.contains(" viewer-unread-v1"),
         });
     }
     let said = if output.status.success() {
@@ -695,11 +698,14 @@ pub async fn replace_image(
     }
     // First, or a connection whose shell takes no input would not stop in time.
     host.pty.park_input();
-    let viewers = if supports.viewer_input {
+    let mut viewers = if supports.viewer_input {
         Some(input_handoff::hold().await)
     } else {
         None
     };
+    if let Some(viewers) = viewers.as_mut().filter(|_| supports.viewer_unread) {
+        handoff.manager.viewer_unread = viewers.take_unread();
+    }
     let unwritten = host.pty.unwritten_input();
     if supports.unwritten_input {
         handoff.manager.unwritten_input = unwritten;

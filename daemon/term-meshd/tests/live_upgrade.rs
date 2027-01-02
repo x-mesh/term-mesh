@@ -431,14 +431,20 @@ fn a_replaced_daemon_keeps_its_shell_and_every_byte() {
     );
 
     assert_same_as_undisturbed(&host.finished(), &undisturbed.finished());
-    let state = host.root.join("peer-state");
-    let left: Vec<_> = std::fs::read_dir(&state)
+    assert_eq!(
+        handoff_files(&host),
+        [""; 0],
+        "the handoff file is removed once read"
+    );
+}
+
+fn handoff_files(host: &Host) -> Vec<String> {
+    std::fs::read_dir(host.root.join("peer-state"))
         .expect("state dir")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("daemon-handoff"))
-        .collect();
-    assert_eq!(left, [""; 0], "the handoff file is removed once read");
+        .collect()
 }
 
 /// The image that takes over already owns the shells, so a listener it cannot
@@ -631,6 +637,7 @@ fn pastes_cut_by_a_replacement(size: usize, read: &[usize]) {
         }
     }
     assert!(lost.is_empty(), "{}", lost.join("; "));
+    assert_eq!(handoff_files(&host), [""; 0], "what was typed stays behind");
     assert_eq!(got.len(), expected, "nothing else was typed");
 }
 
@@ -652,6 +659,11 @@ fn a_paste_read_half_way_crosses_beside_one_read_a_little_way() {
 #[test]
 fn two_pastes_read_half_way_cross_a_replacement_together() {
     pastes_cut_by_a_replacement(200_000, &[30_000, 30_000]);
+}
+
+#[test]
+fn a_paste_of_megabytes_crosses_a_replacement() {
+    pastes_cut_by_a_replacement(4_000_000, &[3_900_000]);
 }
 
 #[test]
@@ -872,6 +884,30 @@ fn a_viewer_s_last_input_does_not_reach_a_shell_started_afresh() {
         typed(&host).ends_with("for the new shell\n")
     });
     assert_eq!(typed(&host), "for the new shell\n");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_paste_read_half_way_goes_on_after_a_replacement_that_failed() {
+    let host = Host::start(&[TYPED_INTO, ("TERMMESH_HANDOFF_FAIL_EXEC", "1")]);
+    let id = surface_id(&host.finished());
+    let mut viewer = Peer::connect(&host);
+    viewer.attach(&id, 0);
+    let paste = numbered_paste('a', 200_000);
+    let frame = input_frame(&id, &paste);
+    viewer.stream.write_all(&frame[..100_000]).expect("a part");
+
+    assert!(host.replace_with(OWN_BINARY).expect("a reply")["error"].is_object());
+    assert_eq!(handoff_files(&host), [""; 0], "what was typed stays behind");
+
+    viewer
+        .stream
+        .write_all(&frame[100_000..])
+        .expect("the rest");
+    viewer.type_in(&id, b"after\n");
+    let sent = String::from_utf8(paste).expect("text") + "after\n";
+    host.wait("all input", || typed(&host).len() >= sent.len());
+    assert!(typed(&host) == sent, "the paste did not arrive whole");
 }
 
 #[cfg(debug_assertions)]
