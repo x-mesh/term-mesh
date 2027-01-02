@@ -358,7 +358,8 @@ Set up access as described in the
 [mobile remote-control guide](mobile-remote-control.md). Expose a
 managed agent pane with `tm-agent remote on --agent reviewer`.
 Select that agent in mobile Chat. Check the recipient host before you
-send. If a send fails, the page keeps your draft.
+send. If a send fails, the page keeps your draft. The draft stays after
+you reload the page. The browser deletes it when you close the tab.
 
 ### Read the result
 
