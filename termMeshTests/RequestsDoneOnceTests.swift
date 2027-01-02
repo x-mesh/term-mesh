@@ -44,6 +44,33 @@ final class RequestsDoneOnceTests: XCTestCase {
         XCTAssertEqual(describe(requests.admit("1000", now: start.addingTimeInterval(90_000))), "new")
     }
 
+    func testARequestThatNeverEndsStopsRefusingItsRetry() {
+        let requests = RequestsDoneOnce()
+        let start = Date(timeIntervalSince1970: 0)
+        _ = requests.admit("a", now: start)
+        XCTAssertEqual(describe(requests.admit("a", now: start.addingTimeInterval(599))), "in progress")
+        XCTAssertEqual(describe(requests.admit("a", now: start.addingTimeInterval(601))), "new")
+    }
+
+    func testOnlyAnAnswerThatSaysTheTextWentInIsKept() {
+        for kept in [
+            #"{"ok":true,"result":{"submitted":true,"queued":false}}"#,
+            #"{"ok":true,"result":{"sent":true,"text_delivered":true,"delivery_scope":"transport_write"}}"#,
+            #"{"ok":true,"result":{"state":"submitted","delivered":false}}"#,
+        ] {
+            XCTAssertNotNil(RequestsDoneOnce.resultToKeep(response: kept), kept)
+        }
+        for dropped in [
+            #"{"ok":false,"error":{"code":"timeout","message":"Main thread busy"}}"#,
+            #"{"ok":true,"result":{"sent":false,"text_delivered":true}}"#,
+            #"{"ok":true,"result":{"sent":true,"text_delivered":false}}"#,
+            #"{"ok":true,"result":{"sent":true,"delivery_scope":"peer_transport_failed"}}"#,
+            "not json",
+        ] {
+            XCTAssertNil(RequestsDoneOnce.resultToKeep(response: dropped), dropped)
+        }
+    }
+
     func testOnlyARequestThatAsksIsRecorded() {
         let pane: [String: Any] = ["surface_id": "S", "text": "x", "once_id": "r"]
         let key = RequestsDoneOnce.key(method: "surface.send_turn", params: pane)

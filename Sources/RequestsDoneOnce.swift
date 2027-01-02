@@ -19,6 +19,9 @@ final class RequestsDoneOnce: @unchecked Sendable {
     /// can be long after the phone went into a pocket.
     private static let keepFor: TimeInterval = 24 * 60 * 60
     private static let capacity = 1000
+    /// A send to another host waits for its connection, for which no single
+    /// limit holds. Past this it no longer stands in the way of a retry.
+    private static let inProgressFor: TimeInterval = 10 * 60
 
     private struct Entry {
         let since: Date
@@ -40,7 +43,9 @@ final class RequestsDoneOnce: @unchecked Sendable {
 
     func admit(_ key: String, now: Date = Date()) -> Admission {
         lock.withLock {
-            entries = entries.filter { now.timeIntervalSince($0.value.since) < Self.keepFor }
+            entries = entries.filter { _, entry in
+                now.timeIntervalSince(entry.since) < (entry.result == nil ? Self.inProgressFor : Self.keepFor)
+            }
             if let entry = entries[key] {
                 return entry.result.map(Admission.done) ?? .inProgress
             }
@@ -51,6 +56,18 @@ final class RequestsDoneOnce: @unchecked Sendable {
             entries[key] = Entry(since: now)
             return .new
         }
+    }
+
+    /// The answer to keep, or nil for one that says the request had no effect.
+    /// The daemon reads the same fields as a failure (`agent_text_state`), and
+    /// its retry must reach the agent.
+    static func resultToKeep(response: String) -> [String: Any]? {
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(response.utf8))) as? [String: Any],
+              object["ok"] as? Bool == true, let result = object["result"] as? [String: Any],
+              result["delivery_scope"] as? String != "peer_transport_failed",
+              result["text_delivered"] as? Bool != false, result["sent"] as? Bool != false
+        else { return nil }
+        return result
     }
 
     /// `result` is nil for a request that had no effect and can be tried again.
@@ -83,10 +100,7 @@ extension TerminalController {
     }
 
     private func recordDoneOnce(_ key: String, response: String) {
-        let object = (try? JSONSerialization.jsonObject(with: Data(response.utf8))) as? [String: Any]
-        var result = object?["ok"] as? Bool == true ? object?["result"] as? [String: Any] : nil
-        if result?["delivery_scope"] as? String == "peer_transport_failed" { result = nil }
-        RequestsDoneOnce.shared.finish(key, result: result)
+        RequestsDoneOnce.shared.finish(key, result: RequestsDoneOnce.resultToKeep(response: response))
     }
 
     func v2Once(method: String, params: [String: Any], id: Any?, _ body: () -> V2CallResult) -> String {

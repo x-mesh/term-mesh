@@ -161,6 +161,24 @@ def main() -> int:
         [turn] = [json.loads(line) for line in current[len(baseline):].splitlines()]
         assert [item["text"] for item in turn if item["type"] == "text"] == [message], turn
 
+        # The app itself makes each send once: a daemon that was replaced asks
+        # again with the same id.
+        [member] = [a for a in app._call("team.status", {"team_name": team})["agents"] if a["name"] == "receiver"]
+        address = {"team_name": team, "agent_id": member["agent_instance_id"], "host_key": None,
+                   "request_id": str(uuid.uuid4())}
+        for method, recipient in (
+            ("team.send", {"team_name": team, "agent_name": "receiver"}),
+            ("team.mesh.send", address),
+        ):
+            text = f"{method} {uuid.uuid4().hex}"
+            send = recipient | {"text": text, "once_id": uuid.uuid4().hex}
+            assert "already_done" not in app._call(method, send)
+            wait_for(lambda: text in transcript.read_text(), 10, f"the {method} turn")
+            assert app._call(method, send)["already_done"] is True
+            time.sleep(1)
+            assert transcript.read_text().count(text) == 1, f"{method} ran twice"
+        current = transcript.read_bytes()
+
         # Keep the same exposed surface, but invalidate its address association
         # so the real broker rejects the next draft before dispatch.
         daemon_rpc("remote.on", exposure | {"agent_name": "missing-recipient"})

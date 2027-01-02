@@ -48,21 +48,22 @@ def main() -> int:
             wait_for(typed.exists, 20, "the shell to copy its input")
             rc(cli, ["on"], surface_id=sid)
 
-            def send(text: str, request: str, expect=None):
+            def send(text: str, request: str, expect=None, submit=True):
                 return http("POST", f"/api/targets/{sid}/text", {
-                    "text": text, "request_id": request, "mode": "terminal", "submit": True}, expect)
+                    "text": text, "request_id": request, "mode": "terminal", "submit": submit}, expect)
 
-            first, second = str(uuid.uuid4()), str(uuid.uuid4())
+            first, part, second = (str(uuid.uuid4()) for _ in range(3))
             send("first", first, 200)
             wait_for(lambda: typed.read_text() == "first\n", 10, "the first text")
+            send("part ", part, 200, submit=False)
 
             # Answered, as far as the daemon knows; the phone heard nothing.
             replace(pid, str(image))
             wait_for(lambda: reachable(), 20, "the mobile listener")
             rc(cli, ["on"], surface_id=sid)
-            _status, again = send("first", first, 200)
-            if not again.get("deduplicated"):
-                raise termmeshError(f"the repeated send is not reported as a repeat: {again!r}")
+            for again in (send("first", first, 200), send("part ", part, 200, submit=False)):
+                if not again[1].get("deduplicated"):
+                    raise termmeshError(f"the repeated send is not reported as a repeat: {again!r}")
 
             # Many at once, as from a phone on a bad network.
             answers: list = []
@@ -76,7 +77,7 @@ def main() -> int:
             wait_for(lambda: typed.read_text().endswith("last\n"), 10, "the last text")
             time.sleep(0.5)
             got = typed.read_text()
-            if got != "first\nsecond\nlast\n":
+            if got != "first\npart second\nlast\n":
                 raise termmeshError(f"typed {got!r}; answers {answers!r}")
         print("PASS: each request was typed once, across a daemon replacement too")
     finally:
