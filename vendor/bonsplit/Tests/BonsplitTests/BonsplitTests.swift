@@ -1036,7 +1036,7 @@ final class BonsplitTests: XCTestCase {
         settle(0.3)
 
         let second = try XCTUnwrap(controller.splitPane(first, orientation: .horizontal, withTab: Bonsplit.Tab(title: "t")))
-        let third = try XCTUnwrap(controller.splitPane(second, orientation: .horizontal, withTab: Bonsplit.Tab(title: "t")))
+        _ = try XCTUnwrap(controller.splitPane(second, orientation: .horizontal, withTab: Bonsplit.Tab(title: "t")))
         guard case .split(let outer) = controller.internalController.rootNode,
               case .split(let inner) = outer.second else { return XCTFail("expected nested splits") }
         XCTAssertTrue(controller.setDividerPosition(0.3, forSplit: outer.id))
@@ -1047,14 +1047,138 @@ final class BonsplitTests: XCTestCase {
         XCTAssertTrue(controller.closePane(first))
         settle(0.8)
 
-        // Measured on the view on screen: `second` was mounted again when it moved.
-        let content = try XCTUnwrap(probe.views[third])
-        XCTAssertNotNil(content.window)
-        var ancestor = content.superview
-        while let view = ancestor, !(view is NSSplitView) { ancestor = view.superview }
-        let widths = try XCTUnwrap(ancestor as? NSSplitView).arrangedSubviews.map(\.frame.width)
+        // Found from the window: the panes can have been mounted again.
+        func outermostSplit(in view: NSView) -> NSSplitView? {
+            (view as? NSSplitView) ?? view.subviews.lazy.compactMap(outermostSplit).first
+        }
+        let widths = try XCTUnwrap(outermostSplit(in: host)).arrangedSubviews.map(\.frame.width)
         XCTAssertEqual(widths.count, 2)
         XCTAssertEqual(widths[0] / (widths[0] + widths[1]), 0.7, accuracy: 0.01, "widths=\(widths)")
+    }
+
+    /// Opens splits, zooms a pane, zooms back out, and compares every split on
+    /// screen with the ratio the model holds for it.
+    @MainActor
+    private func assertSplitsKeepTheirRatios(
+        afterZoom scenario: (BonsplitController, (TimeInterval) -> Void) throws -> Void, line: UInt = #line
+    ) throws {
+        let controller = BonsplitController()
+        controller.configuration.appearance.enableAnimations = true
+        let probe = ZoomMountProbe()
+        let host = NSHostingView(rootView: BonsplitView(controller: controller) { _, pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        } emptyPane: { pane in
+            ZoomMountContent(probe: probe, pane: pane)
+        })
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1240, height: 900),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func settle(_ seconds: TimeInterval) {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+            host.layoutSubtreeIfNeeded()
+        }
+        settle(0.3)
+        try scenario(controller, settle)
+        settle(0.6)
+        // A split already ended the zoom.
+        _ = controller.clearPaneZoom()
+        settle(0.9)
+
+        func outermostSplit(in view: NSView) -> NSSplitView? {
+            (view as? NSSplitView) ?? view.subviews.lazy.compactMap(outermostSplit).first
+        }
+        func check(_ node: SplitNode, in view: NSView) throws {
+            guard case .split(let split) = node else { return }
+            let shown = try XCTUnwrap(outermostSplit(in: view), line: line)
+            let sizes = shown.arrangedSubviews.map { shown.isVertical ? $0.frame.width : $0.frame.height }
+            let total = sizes[0] + sizes[1]
+            let appearance = controller.configuration.appearance
+            let minimum = min(shown.isVertical ? appearance.minimumPaneWidth : appearance.minimumPaneHeight, total / 2)
+            let expected = min(max(total * split.dividerPosition, minimum), total - minimum)
+            XCTAssertEqual(sizes[0] / total, expected / total, accuracy: 0.015, "sizes=\(sizes)", line: line)
+            try check(split.first, in: shown.arrangedSubviews[0])
+            try check(split.second, in: shown.arrangedSubviews[1])
+        }
+        try check(controller.internalController.rootNode, in: host)
+    }
+
+    /// Splits pane number `index` and gives every column or row the same size,
+    /// as the app does.
+    @MainActor
+    private func splitEvenly(
+        _ controller: BonsplitController, _ index: Int, _ orientation: SplitOrientation, insertFirst: Bool = false
+    ) throws {
+        func equalize(_ node: SplitNode) -> Int {
+            guard case .split(let split) = node else { return 1 }
+            let count = (equalize(split.first), equalize(split.second))
+            XCTAssertTrue(controller.setDividerPosition(CGFloat(count.0) / CGFloat(count.0 + count.1), forSplit: split.id))
+            return count.0 + count.1
+        }
+        let pane = controller.internalController.rootNode.allPanes[index].id
+        _ = try XCTUnwrap(controller.splitPane(
+            pane, orientation: orientation, withTab: Bonsplit.Tab(title: "t"), insertFirst: insertFirst
+        ))
+        _ = equalize(controller.internalController.rootNode)
+    }
+
+    @MainActor
+    func testSplitOfAPaneHiddenByZoomDuringTheEntrySlideGetsItsWidth() throws {
+        try assertSplitsKeepTheirRatios { controller, settle in
+            try splitEvenly(controller, 0, .horizontal)
+            settle(0.1)
+            XCTAssertTrue(controller.togglePaneZoom(inPane: controller.internalController.rootNode.allPanes[0].id))
+            settle(0.6)
+            try splitEvenly(controller, 1, .horizontal, insertFirst: true)
+        }
+    }
+
+    @MainActor
+    func testZoomDuringQuickSplitsKeepsTheirWidths() throws {
+        try assertSplitsKeepTheirRatios { controller, settle in
+            try splitEvenly(controller, 0, .horizontal, insertFirst: true)
+            settle(0.03)
+            try splitEvenly(controller, 0, .horizontal)
+            settle(0.06)
+            try splitEvenly(controller, 0, .horizontal, insertFirst: true)
+            settle(0.06)
+            XCTAssertTrue(controller.togglePaneZoom(inPane: controller.internalController.rootNode.allPanes[2].id))
+        }
+    }
+
+    @MainActor
+    func testZoomKeepsTheMinimumHeightOfCrampedRows() throws {
+        try assertSplitsKeepTheirRatios { controller, settle in
+            for insertFirst in [true, false, false, true] {
+                try splitEvenly(controller, 0, .vertical, insertFirst: insertFirst)
+                settle(0.3)
+            }
+            guard case .split(let root) = controller.internalController.rootNode else {
+                return XCTFail("expected nested rows")
+            }
+            XCTAssertTrue(controller.setDividerPosition(0.4, forSplit: root.id))
+            settle(0.3)
+            XCTAssertTrue(controller.togglePaneZoom(inPane: controller.internalController.rootNode.allPanes[1].id))
+        }
+    }
+
+    @MainActor
+    func testZoomKeepsAMovedDividerInNestedRows() throws {
+        try assertSplitsKeepTheirRatios { controller, settle in
+            for index in [0, 1, 0] {
+                try splitEvenly(controller, index, .vertical)
+                settle(0.6)
+            }
+            guard case .split(let root) = controller.internalController.rootNode,
+                  case .split(let inner) = root.second else { return XCTFail("expected nested rows") }
+            XCTAssertTrue(controller.setDividerPosition(0.7, forSplit: inner.id))
+            settle(0.6)
+            XCTAssertTrue(controller.togglePaneZoom(inPane: controller.internalController.rootNode.allPanes[1].id))
+        }
     }
 
     @MainActor
