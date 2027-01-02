@@ -980,10 +980,8 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
                 let firstSubview = splitView.arrangedSubviews[0]
                 return splitState.orientation == .horizontal ? firstSubview.frame.width : firstSubview.frame.height
             }()
-            let currentNormalized = max(
-                stateBounds.lowerBound,
-                min(stateBounds.upperBound, currentDividerPixels / availableSize)
-            )
+            // Not clamped: a resize can leave a pane below its minimum size.
+            let currentNormalized = currentDividerPixels / availableSize
 
             if abs(clampedStatePosition - lastAppliedPosition) <= 0.01 &&
                 abs(currentNormalized - clampedStatePosition) <= 0.01 {
@@ -1131,7 +1129,10 @@ struct SplitContainerView<Content: View, EmptyContent: View>: NSViewRepresentabl
             }.joined(separator: " ")
             dlog("split.didResize split=\(splitState.id.uuidString.prefix(5)) orient=\(splitState.orientation == .horizontal ? "H" : "V") container=\(Int(splitView.frame.width))x\(Int(splitView.frame.height)) subs=[\(subframes)] anim=\(isAnimating ? 1 : 0) sync=\(isSyncingProgrammatically ? 1 : 0)")
 #endif
-            if isSyncingProgrammatically || splitContainerProgrammaticSyncDepth > 0 {
+            if isSyncingProgrammatically { return }
+            if splitContainerProgrammaticSyncDepth > 0 {
+                // Another split's layout gave this one its size.
+                syncPositionAfterCurrentLayout(in: splitView)
                 return
             }
             // Prevent stale drag state from persisting through programmatic/async resizes.
