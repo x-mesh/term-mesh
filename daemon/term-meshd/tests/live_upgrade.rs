@@ -895,6 +895,19 @@ fn a_paste_read_half_way_goes_on_after_a_replacement_that_failed() {
     viewer.attach(&id, 0);
     let paste = numbered_paste('a', 200_000);
     let frame = input_frame(&id, &paste);
+    // Linux would take the whole part into the socket, read by nobody yet.
+    let buffer: libc::c_int = 8 * 1024;
+    // Safety: passes an integer the call only reads, for a socket this test owns.
+    let set = unsafe {
+        libc::setsockopt(
+            viewer.stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&raw const buffer).cast(),
+            size_of_val(&buffer) as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
     viewer.stream.write_all(&frame[..100_000]).expect("a part");
 
     assert!(host.replace_with(OWN_BINARY).expect("a reply")["error"].is_object());
