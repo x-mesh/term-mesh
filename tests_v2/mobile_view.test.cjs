@@ -944,6 +944,67 @@ test('a stalled send releases the composer and keeps the retry ID', async () => 
   assert.equal(app.nodes.get('text').value, '');
 });
 
+for (const answered of [true, false]) {
+  test(`an unanswered send keeps its request ID across ${answered ? 'an answered' : 'another unanswered'} send to another pane`, async () => {
+    const app = page([pane(true), pane(true, 'pane-2')]);
+    await settle();
+    const ids = id => app.bodies.filter(([url]) => url === `/api/targets/${id}/text`).map(([, body]) => body.request_id);
+    const send = async text => {
+      if (text !== undefined) app.nodes.get('text').value = text;
+      app.nodes.get('send-form').dispatch('submit');
+      await settle();
+    };
+    app.failText();
+    await send('first');
+    await app.open('pane-2');
+    if (!answered) app.failText();
+    await send('second');
+    await app.open('pane-1');
+    assert.equal(app.nodes.get('text').value, 'first');
+    await send();
+    assert.equal(new Set(ids('pane-1')).size, 1);
+    await send('first');
+    assert.equal(ids('pane-1').length, 3);
+    assert.equal(new Set(ids('pane-1')).size, 2, 'a confirmed send does not lend its ID to a repeat');
+    await app.open('pane-2');
+    await send('second');
+    assert.equal(new Set(ids('pane-2')).size, answered ? 2 : 1);
+  });
+}
+
+test('an edited message gets a new request ID after a send to another pane', async () => {
+  const app = page([pane(true), pane(true, 'pane-2')]);
+  await settle();
+  for (const [id, text, lost] of [['pane-1', 'original', true], ['pane-2', 'other', false], ['pane-1', 'edited', false]]) {
+    await app.open(id);
+    app.nodes.get('text').value = text;
+    if (lost) app.failText();
+    app.nodes.get('send-form').dispatch('submit');
+    await settle();
+  }
+  const sent = app.bodies.filter(([url]) => url.endsWith('/text')).map(([, body]) => body.request_id);
+  assert.equal(new Set(sent).size, 3);
+});
+
+test('the page remembers unanswered sends for a limited number of panes', async () => {
+  const panes = Array.from({ length: 33 }, (_, index) => pane(true, `pane-${index + 1}`));
+  const app = page(panes);
+  await settle();
+  const send = async id => {
+    await app.open(id);
+    app.nodes.get('text').value = 'lost';
+    app.failText();
+    app.nodes.get('send-form').dispatch('submit');
+    await settle();
+    return app.bodies.filter(([url]) => url.endsWith('/text')).at(-1)[1].request_id;
+  };
+  const first = [];
+  for (const { surface_id } of panes) first.push(await send(surface_id));
+  assert.equal(await send('pane-33'), first[32]);
+  assert.equal(await send('pane-2'), first[1]);
+  assert.notEqual(await send('pane-1'), first[0]);
+});
+
 test('the page source is English and its Korean lives only in the ko table', () => {
   const html = fs.readFileSync(path.join(__dirname, '../Resources/mobile/index.html'), 'utf8');
   assert.doesNotMatch(html, /[가-힣]/);
