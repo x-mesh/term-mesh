@@ -5496,7 +5496,7 @@ impl PtyManager {
         if screen_engine() == ScreenEngine::Vt100 {
             return Err(HandoffRefusal::Vt100Screen.to_string());
         }
-        in_parallel(&handoff.surfaces, |surface| {
+        super::handoff::in_parallel(&handoff.surfaces, |surface| {
             if let Some(screen) = &surface.screen {
                 ScreenModel::from_state(&screen.state, screen.fed_through).map_err(|error| {
                     format!(
