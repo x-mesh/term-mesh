@@ -6,37 +6,48 @@ import XCTest
 @testable import term_mesh
 #endif
 
+private struct NotAdmitted: Error { let key: String }
+
 final class RequestsDoneOnceTests: XCTestCase {
     private func describe(_ admission: RequestsDoneOnce.Admission) -> String {
         switch admission {
         case .new: return "new"
         case .inProgress: return "in progress"
+        case .full: return "full"
         case .done(let result): return "done \(result["n"] ?? "")"
         }
     }
 
-    func testARequestIsDoneOnceAndAnsweredFromTheRecord() {
+    private func begin(
+        _ requests: RequestsDoneOnce, _ key: String, now: Date = Date()
+    ) throws -> UInt64 {
+        guard case .new(let ticket) = requests.admit(key, now: now) else {
+            throw NotAdmitted(key: key)
+        }
+        return ticket
+    }
+
+    func testARequestIsDoneOnceAndAnsweredFromTheRecord() throws {
         let requests = RequestsDoneOnce()
-        XCTAssertEqual(describe(requests.admit("a")), "new")
+        let ticket = try begin(requests, "a")
         XCTAssertEqual(describe(requests.admit("a")), "in progress")
         XCTAssertEqual(describe(requests.admit("b")), "new")
-        requests.finish("a", result: ["n": 1])
+        requests.finish("a", ticket: ticket, result: ["n": 1])
         XCTAssertEqual(describe(requests.admit("a")), "done 1")
     }
 
-    func testARequestWithoutEffectCanBeTriedAgain() {
+    func testARequestWithoutEffectCanBeTriedAgain() throws {
         let requests = RequestsDoneOnce()
-        _ = requests.admit("a")
-        requests.finish("a", result: nil)
+        requests.finish("a", ticket: try begin(requests, "a"), result: nil)
         XCTAssertEqual(describe(requests.admit("a")), "new")
     }
 
-    func testTheRecordIsBoundedInTimeAndNumber() {
+    func testTheRecordIsBoundedInTimeAndNumber() throws {
         let requests = RequestsDoneOnce()
         let start = Date(timeIntervalSince1970: 0)
         for n in 0..<1001 {
-            _ = requests.admit("\(n)", now: start.addingTimeInterval(Double(n)))
-            requests.finish("\(n)", result: ["n": n])
+            let ticket = try begin(requests, "\(n)", now: start.addingTimeInterval(Double(n)))
+            requests.finish("\(n)", ticket: ticket, result: ["n": n])
         }
         let later = start.addingTimeInterval(2000)
         XCTAssertEqual(describe(requests.admit("1", now: later)), "done 1")
@@ -50,6 +61,30 @@ final class RequestsDoneOnceTests: XCTestCase {
         _ = requests.admit("a", now: start)
         XCTAssertEqual(describe(requests.admit("a", now: start.addingTimeInterval(599))), "in progress")
         XCTAssertEqual(describe(requests.admit("a", now: start.addingTimeInterval(601))), "new")
+    }
+
+    func testARequestThatOutlivedItsEntryLeavesItsRetryAlone() throws {
+        for late in [nil, ["n": 1]] as [[String: Any]?] {
+            let requests = RequestsDoneOnce()
+            let start = Date(timeIntervalSince1970: 0)
+            let first = try begin(requests, "a", now: start)
+            let later = start.addingTimeInterval(601)
+            let retry = try begin(requests, "a", now: later)
+            requests.finish("a", ticket: first, result: late)
+            XCTAssertEqual(describe(requests.admit("a", now: later)), "in progress")
+            requests.finish("a", ticket: retry, result: ["n": 2])
+            XCTAssertEqual(describe(requests.admit("a", now: later)), "done 2")
+        }
+    }
+
+    func testRequestsInProgressAreBoundedToo() throws {
+        let requests = RequestsDoneOnce()
+        let first = try begin(requests, "0")
+        for n in 1..<1000 { _ = try begin(requests, "\(n)") }
+        XCTAssertEqual(describe(requests.admit("one more")), "full")
+        XCTAssertEqual(describe(requests.admit("5")), "in progress")
+        requests.finish("0", ticket: first, result: ["n": 0])
+        XCTAssertEqual(describe(requests.admit("one more")), "new", "a finished one makes room")
     }
 
     func testOnlyAnAnswerThatSaysTheTextWentInIsKept() {

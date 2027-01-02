@@ -10,8 +10,11 @@ final class RequestsDoneOnce: @unchecked Sendable {
     static let shared = RequestsDoneOnce()
 
     enum Admission {
-        case new
+        /// Carry it out, then call `finish` with this ticket.
+        case new(ticket: UInt64)
         case inProgress
+        /// Too many requests are being carried out to keep track of one more.
+        case full
         case done([String: Any])
     }
 
@@ -24,6 +27,7 @@ final class RequestsDoneOnce: @unchecked Sendable {
     private static let inProgressFor: TimeInterval = 10 * 60
 
     private struct Entry {
+        let ticket: UInt64
         let since: Date
         /// Nil while the request is being carried out.
         var result: [String: Any]?
@@ -31,6 +35,7 @@ final class RequestsDoneOnce: @unchecked Sendable {
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var lastTicket: UInt64 = 0
 
     /// Nil when the request does not ask for this.
     static func key(method: String, params: [String: Any]) -> String? {
@@ -49,12 +54,14 @@ final class RequestsDoneOnce: @unchecked Sendable {
             if let entry = entries[key] {
                 return entry.result.map(Admission.done) ?? .inProgress
             }
-            if entries.count >= Self.capacity,
-               let oldest = entries.filter({ $0.value.result != nil }).min(by: { $0.value.since < $1.value.since }) {
+            if entries.count >= Self.capacity {
+                guard let oldest = entries.filter({ $0.value.result != nil })
+                    .min(by: { $0.value.since < $1.value.since }) else { return .full }
                 entries[oldest.key] = nil
             }
-            entries[key] = Entry(since: now)
-            return .new
+            lastTicket += 1
+            entries[key] = Entry(ticket: lastTicket, since: now)
+            return .new(ticket: lastTicket)
         }
     }
 
@@ -71,8 +78,10 @@ final class RequestsDoneOnce: @unchecked Sendable {
     }
 
     /// `result` is nil for a request that had no effect and can be tried again.
-    func finish(_ key: String, result: [String: Any]?) {
+    /// A request that outlived its entry leaves the one of its retry alone.
+    func finish(_ key: String, ticket: UInt64, result: [String: Any]?) {
         lock.withLock {
+            guard entries[key]?.ticket == ticket else { return }
             guard let result else {
                 entries[key] = nil
                 return
@@ -83,43 +92,58 @@ final class RequestsDoneOnce: @unchecked Sendable {
 }
 
 extension TerminalController {
-    /// Answer a request that carries a `once_id` from the record, or nil when
-    /// it is to be carried out now and `recordDoneOnce` called with its answer.
-    private func answerFromRecord(_ key: String, id: Any?) -> String? {
+    private enum OnceStep {
+        case carryOut(ticket: UInt64)
+        case answer(String)
+    }
+
+    private func onceStep(_ key: String, id: Any?) -> OnceStep {
         switch RequestsDoneOnce.shared.admit(key) {
-        case .new:
-            return nil
+        case .new(let ticket):
+            return .carryOut(ticket: ticket)
         case .inProgress:
-            return v2Error(
+            return .answer(v2Error(
                 id: id, code: "request_in_flight",
                 message: "a request with this id is still being submitted"
-            )
+            ))
+        case .full:
+            return .answer(v2Error(id: id, code: "busy", message: "too many requests are being submitted"))
         case .done(let result):
-            return v2Ok(id: id, result: result.merging(["already_done": true]) { $1 })
+            return .answer(v2Ok(id: id, result: result.merging(["already_done": true]) { $1 }))
         }
     }
 
-    private func recordDoneOnce(_ key: String, response: String) {
-        RequestsDoneOnce.shared.finish(key, result: RequestsDoneOnce.resultToKeep(response: response))
+    private func recordDoneOnce(_ key: String, ticket: UInt64, response: String) {
+        RequestsDoneOnce.shared.finish(
+            key, ticket: ticket, result: RequestsDoneOnce.resultToKeep(response: response)
+        )
     }
 
     func v2Once(method: String, params: [String: Any], id: Any?, _ body: () -> V2CallResult) -> String {
         guard let key = RequestsDoneOnce.key(method: method, params: params) else {
             return v2Result(id: id, body())
         }
-        if let answer = answerFromRecord(key, id: id) { return answer }
-        let response = v2Result(id: id, body())
-        recordDoneOnce(key, response: response)
-        return response
+        switch onceStep(key, id: id) {
+        case .answer(let answer):
+            return answer
+        case .carryOut(let ticket):
+            let response = v2Result(id: id, body())
+            recordDoneOnce(key, ticket: ticket, response: response)
+            return response
+        }
     }
 
     func v2OnceAsync(
         method: String, params: [String: Any], id: Any?, _ body: () async -> String
     ) async -> String {
         guard let key = RequestsDoneOnce.key(method: method, params: params) else { return await body() }
-        if let answer = answerFromRecord(key, id: id) { return answer }
-        let response = await body()
-        recordDoneOnce(key, response: response)
-        return response
+        switch onceStep(key, id: id) {
+        case .answer(let answer):
+            return answer
+        case .carryOut(let ticket):
+            let response = await body()
+            recordDoneOnce(key, ticket: ticket, response: response)
+            return response
+        }
     }
 }
