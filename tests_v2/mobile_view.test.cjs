@@ -962,12 +962,14 @@ for (const answered of [true, false]) {
     await app.open('pane-1');
     assert.equal(app.nodes.get('text').value, 'first');
     await send();
+    assert.equal(ids('pane-1').length, 2);
     assert.equal(new Set(ids('pane-1')).size, 1);
     await send('first');
     assert.equal(ids('pane-1').length, 3);
     assert.equal(new Set(ids('pane-1')).size, 2, 'a confirmed send does not lend its ID to a repeat');
     await app.open('pane-2');
     await send('second');
+    assert.equal(ids('pane-2').length, 2);
     assert.equal(new Set(ids('pane-2')).size, answered ? 2 : 1);
   });
 }
@@ -991,12 +993,15 @@ test('the page remembers unanswered sends for a limited number of panes', async 
   const app = page(panes);
   await settle();
   const send = async id => {
+    const sends = () => app.bodies.filter(([url]) => url === `/api/targets/${id}/text`);
     await app.open(id);
     app.nodes.get('text').value = 'lost';
     app.failText();
+    const before = sends().length;
     app.nodes.get('send-form').dispatch('submit');
     await settle();
-    return app.bodies.filter(([url]) => url.endsWith('/text')).at(-1)[1].request_id;
+    assert.equal(sends().length, before + 1);
+    return sends().at(-1)[1].request_id;
   };
   const first = [];
   for (const { surface_id } of panes) first.push(await send(surface_id));
