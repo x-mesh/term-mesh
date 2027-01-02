@@ -69,6 +69,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
   for (const node of markup) { if (node.attributes.id) nodes.set(node.attributes.id, node); }
   const intervals = new Map();
   const storage = new Map(Object.entries(saved));
+  const session = new Map(options.session);
   const requests = [];
   let targets = initial;
   let pendingTargets = null;
@@ -126,6 +127,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
       back() { visited.pop(); location.pathname = visited.at(-1); windowListeners.get('popstate')(); },
     },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value) },
     visualViewport: options.viewport,
     navigator: { language: options.language ?? 'en-US', userAgent: options.userAgent ?? '', clipboard: { writeText: async text => { copied.push(text); } } },
     setInterval(callback, ms) { intervals.set(ms, callback); return ms; },
@@ -135,6 +137,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
     clearTimeout(id) { timers.delete(id); },
   };
   options.storage?.(window.localStorage);
+  options.sessionStorage?.(window);
   const response = body => ({ ok: true, text: async () => JSON.stringify(body) });
   const bodies = [];
   const fetch = async (url, init) => {
@@ -187,7 +190,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
   };
   vm.runInNewContext(source, { document, window, fetch, console, URL, Date, Promise, Map, Set });
   return {
-    nodes, requests, storage, bodies, document, copied, markup, location,
+    nodes, requests, storage, session, bodies, document, copied, markup, location,
     focusIn(target) { documentListeners.get('focusin')?.({ target }); },
     focusOut(target, relatedTarget = null) { documentListeners.get('focusout')?.({ target, relatedTarget }); },
     async open(id) {
@@ -1052,6 +1055,100 @@ test('the page remembers unanswered sends for a limited number of panes', async 
   assert.equal(await send('pane-2'), first[1]);
   assert.notEqual(await send('pane-1'), first[0]);
 });
+
+const sentTo = (app, id) => app.bodies.filter(([url]) => url === `/api/targets/${id}/text`).map(([, body]) => body);
+const type = (app, text) => {
+  app.nodes.get('text').value = text;
+  app.nodes.get('text').dispatch('input');
+};
+const submit = async app => { app.nodes.get('send-form').dispatch('submit'); await settle(); };
+const reload = async (app, panes, options = {}) => {
+  const next = page(panes, Object.fromEntries(app.storage), {}, { session: app.session, ...options });
+  await settle();
+  return next;
+};
+
+for (const lost of ['an error', 'a reload']) {
+  test(`a send that lost its answer to ${lost} keeps its request ID after a reload`, async () => {
+    const panes = [pane(true), pane(true, 'pane-2')];
+    const app = page(panes);
+    await settle();
+    type(app, 'run it');
+    if (lost === 'an error') app.failText(); else app.pauseText();
+    await submit(app);
+    const again = await reload(app, panes);
+    assert.equal(again.nodes.get('text').value, 'run it');
+    await submit(again);
+    assert.equal(sentTo(again, 'pane-1')[0].request_id, sentTo(app, 'pane-1')[0].request_id);
+    assert.equal(again.nodes.get('text').value, '');
+    const last = await reload(again, panes);
+    assert.equal(last.nodes.get('text').value, '', 'an answered send leaves no draft');
+    type(last, 'run it');
+    await submit(last);
+    assert.notEqual(sentTo(last, 'pane-1')[0].request_id, sentTo(app, 'pane-1')[0].request_id);
+  });
+}
+
+test('drafts of several panes survive a reload and a cleared one does not', async () => {
+  const panes = [pane(true), pane(true, 'pane-2'), pane(true, 'pane-3')];
+  const app = page(panes);
+  await settle();
+  type(app, 'first');
+  await app.open('pane-2');
+  type(app, 'second');
+  await app.open('pane-3');
+  type(app, 'third');
+  type(app, '');
+  const again = await reload(app, panes);
+  const shown = [];
+  for (const { surface_id } of panes) {
+    await again.open(surface_id);
+    shown.push(again.nodes.get('text').value);
+  }
+  assert.deepEqual(shown, ['first', 'second', '']);
+});
+
+test('an edit after a reload gets a new request ID', async () => {
+  const panes = [pane(true)];
+  const app = page(panes);
+  await settle();
+  type(app, 'original');
+  app.failText();
+  await submit(app);
+  const again = await reload(app, panes);
+  type(again, 'edited');
+  await submit(again);
+  assert.notEqual(sentTo(again, 'pane-1')[0].request_id, sentTo(app, 'pane-1')[0].request_id);
+});
+
+for (const [name, stored] of Object.entries({
+  'broken JSON': '{', 'null': 'null', 'a list': '[]', 'wrong types': '{"drafts":{"pane-1":7},"sends":[null,{"target":"pane-1","text":"x"}]}',
+  'a wrong shape': '{"drafts":"x","sends":{}}',
+})) {
+  test(`the page opens with ${name} in its saved drafts`, async () => {
+    const app = page([pane(true)], {}, {}, { session: [['term-mesh-unsent', stored]] });
+    await settle();
+    assert.equal(app.nodes.get('text').value, '');
+    type(app, 'x');
+    await submit(app);
+    assert.equal(sentTo(app, 'pane-1').length, 1);
+    assert.ok(sentTo(app, 'pane-1')[0].request_id);
+  });
+}
+
+for (const [name, block] of Object.entries({
+  full: window => { window.sessionStorage.setItem = () => { throw new Error('storage is full'); }; },
+  blocked: window => Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('storage is blocked'); } }),
+})) {
+  test(`a send works with the tab storage ${name}`, async () => {
+    const app = page([pane(true)], {}, {}, { sessionStorage: block });
+    await settle();
+    type(app, 'hello');
+    await submit(app);
+    assert.equal(sentTo(app, 'pane-1').length, 1);
+    assert.equal(app.nodes.get('text').value, '');
+  });
+}
 
 test('the page source is English and its Korean lives only in the ko table', () => {
   const html = fs.readFileSync(path.join(__dirname, '../Resources/mobile/index.html'), 'utf8');

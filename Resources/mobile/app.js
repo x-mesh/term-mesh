@@ -820,6 +820,37 @@
     catch (err) { console.warn('term-mesh: cannot save ' + key, err); }
   }
 
+  // A reload must not lose a draft, nor the request ID that lets the daemon
+  // recognize a send whose answer never came. The tab's own storage keeps
+  // them, so they are gone once the tab is closed.
+  var UNSENT_KEY = 'term-mesh-unsent';
+
+  function saveUnsent() {
+    if (state.selected) { state.drafts[state.selected.surface_id] = el.text.value; }
+    var drafts = {};
+    Object.keys(state.drafts).forEach(function (id) {
+      if (state.drafts[id]) { drafts[id] = state.drafts[id]; }
+    });
+    try {
+      window.sessionStorage.setItem(UNSENT_KEY, JSON.stringify({ drafts: drafts, sends: state.pendingSends }));
+    } catch (err) { console.warn('term-mesh: cannot save ' + UNSENT_KEY, err); }
+  }
+
+  function restoreUnsent() {
+    var saved = null;
+    try { saved = JSON.parse(window.sessionStorage.getItem(UNSENT_KEY)); }
+    catch (err) { console.warn('term-mesh: cannot read ' + UNSENT_KEY, err); }
+    if (!saved) { return; }
+    var drafts = saved.drafts || {};
+    Object.keys(drafts).forEach(function (id) {
+      if (typeof drafts[id] === 'string') { state.drafts[id] = drafts[id]; }
+    });
+    state.pendingSends = (Array.isArray(saved.sends) ? saved.sends : []).filter(function (item) {
+      return item && typeof item.target === 'string' && typeof item.text === 'string' &&
+        typeof item.chat === 'boolean' && typeof item.id === 'string';
+    });
+  }
+
   function setPath(path, replace) {
     if (!window.history) { return; }
     if (replace && window.history.replaceState) { window.history.replaceState(null, '', path); }
@@ -2300,6 +2331,7 @@
     var draft = el.text.value;
     var argumentsText = /^[/$]/.test(draft) ? draft.replace(/^[/$]\S*\s*/, '') : draft;
     el.text.value = item.invocation + ' ' + argumentsText;
+    saveUnsent();
     closeCommandPicker(true);
     fitTextarea();
     el.text.setSelectionRange(el.text.value.length, el.text.value.length);
@@ -2475,6 +2507,7 @@
         .filter(function (item) { return item.target !== t.surface_id; })
         .concat(pending).slice(-PENDING_SEND_LIMIT);
     }
+    saveUnsent();
     var id = pending.id;
     var terminalCommand = state.terminalAfterSend;
     state.sendInFlight = true;
@@ -2523,7 +2556,11 @@
       .catch(function (err) {
         setSendStatus(describeError(err), true);
       })
-      .then(function () { state.sendInFlight = false; el.send.disabled = false; });
+      .then(function () {
+        state.sendInFlight = false;
+        el.send.disabled = false;
+        saveUnsent();
+      });
   }
 
   function sendKey(key) {
@@ -2638,6 +2675,7 @@
   });
   el.text.addEventListener('input', function (ev) {
     fitTextarea();
+    saveUnsent();
     if (ev.isComposing) { return; }
     if (/^[/$]\S*$/.test(el.text.value)) { openCommandPicker(el.text.value, false); }
     else { closeCommandPicker(false); }
@@ -2675,6 +2713,7 @@
   // Which app this page belongs to: a tagged Debug app serves the same page
   // on another port, and without this a viewer cannot tell them apart.
   localizePage();
+  restoreUnsent();
   followKeyboard();
 
   api('GET', '/api/health')
