@@ -1256,6 +1256,10 @@ const PTY_INPUT_LIMIT: usize = 4 * 1024 * 1024;
 /// with a large paste would otherwise hold a runtime thread for all of it.
 const PTY_INPUT_INLINE: usize = 16 * 1024;
 
+/// Wait before another attempt at a thread the system refused. The sender may
+/// be waiting for room, so no later input can be counted on to try again.
+const PTY_INPUT_WRITER_RETRY: Duration = Duration::from_millis(500);
+
 /// Input accepted for a PTY and not written yet, oldest first. Everything
 /// that viewers type goes through here, so that bytes reach the child in the
 /// order they were read, whichever connection they came from, and a handoff
@@ -1265,6 +1269,9 @@ struct PtyInput {
     state: Mutex<PtyInputState>,
     /// The queue fell below its limit, or a handoff parked it.
     room: Notify,
+    /// How many writer threads the system is to refuse.
+    #[cfg(test)]
+    refused_writers: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -1276,7 +1283,7 @@ struct PtyInputState {
     unwritten: usize,
     /// A handoff holds the queue as it is.
     parked: bool,
-    /// A thread is writing the queue out.
+    /// A thread is writing the queue out, or is about to be started.
     writer: bool,
 }
 
@@ -3917,15 +3924,41 @@ impl PtySurface {
             }
             state.writer = true;
         }
+        let Err(error) = self.spawn_input_writer(pty) else {
+            return;
+        };
+        tracing::error!("no thread to write PTY input, trying again: {error}");
         let surface = Arc::clone(self);
-        let spawned = std::thread::Builder::new()
-            .name("pty-input".into())
-            .spawn(move || surface.run_input_writer());
-        if let Err(error) = spawned {
-            // The queue keeps the input; the next one starts a writer again.
-            tracing::error!("no thread to write PTY input: {error}");
-            pty.input.state().writer = false;
+        let retry = async move {
+            tokio::time::sleep(PTY_INPUT_WRITER_RETRY).await;
+            if let Some(pty) = surface.pty_io() {
+                pty.input.state().writer = false;
+                surface.start_input_writer();
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn(retry)),
+            Err(_) => pty.input.state().writer = false,
         }
+    }
+
+    fn spawn_input_writer(self: &Arc<Self>, pty: &PtyIo) -> std::io::Result<()> {
+        #[cfg(test)]
+        if pty
+            .input
+            .refused_writers
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        #[cfg(not(test))]
+        let _ = pty;
+        let surface = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("pty-input".into())
+            .spawn(move || surface.run_input_writer())
+            .map(drop)
     }
 
     fn run_input_writer(&self) {
@@ -11997,6 +12030,22 @@ mod tests {
         surface.send_input(b"three".to_vec(), |_| {});
         handoff_wait("the rest", shows("onetwothree")).await;
         assert!(manager.unwritten_input().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn input_is_written_once_the_system_has_a_thread_for_it_again() {
+        let (_manager, surface) = handoff_manager(
+            "handoff-input-thread",
+            "stty raw -echo; echo ready; sleep 1; exec cat",
+        );
+        handoff_wait("the child", || ring_bytes(&surface).ends_with(b"ready\n")).await;
+        let pty = surface.pty_io().expect("a PTY");
+        pty.input.refused_writers.store(2, Ordering::Release);
+        let mut input = vec![b'x'; 100_000];
+        input.extend_from_slice(b"<end>");
+        surface.send_input(input, |_| {});
+        handoff_wait("the input", || ring_bytes(&surface).ends_with(b"x<end>")).await;
+        assert_eq!(pty.input.refused_writers.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
