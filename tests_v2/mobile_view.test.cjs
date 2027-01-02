@@ -14,6 +14,11 @@ function element() {
     get textContent() { return content; },
     set textContent(value) { content = value; this.children = []; },
     get childNodes() { return this.children; },
+    get firstChild() { return this.children[0] ?? null; },
+    get nextSibling() {
+      const siblings = this.parentNode?.children ?? [];
+      return siblings[siblings.indexOf(this) + 1] ?? null;
+    },
     hidden: false, disabled: false, value: '', children: [],
     scrollHeight: 0, scrollTop: 0, clientHeight: 0,
     style: { removeProperty() {} },
@@ -33,6 +38,11 @@ function element() {
       return match ? this.children.filter(child => child.attributes?.['data-question-other'] === match[1]) : [];
     },
     appendChild(child) { this.children.push(child); child.parentNode = this; },
+    insertBefore(child, next) {
+      child.parentNode?.removeChild(child);
+      this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+      child.parentNode = this;
+    },
     removeChild(child) { this.children = this.children.filter(item => item !== child); },
     replaceChild(next, old) { this.children[this.children.indexOf(old)] = next; next.parentNode = this; },
   };
@@ -124,6 +134,7 @@ function page(initial, saved = {}, health = {}, options = {}) {
     setTimeout(callback, ms) { const id = ++timerId; timers.set(id, {callback, ms}); return id; },
     clearTimeout(id) { timers.delete(id); },
   };
+  options.storage?.(window.localStorage);
   const response = body => ({ ok: true, text: async () => JSON.stringify(body) });
   const bodies = [];
   const fetch = async (url, init) => {
@@ -1528,3 +1539,76 @@ test('a field focused while the page is zoomed in leaves the layout alone', asyn
   assert.equal(body.classList.contains('typing'), false);
   assert.equal(body.style.height, undefined);
 });
+
+const nodeText = node => [node.textContent, ...node.children.map(nodeText)].join(' ');
+
+// The daemon sends the newest entries only, so the first ones drop out of a
+// long conversation, and a tool run that loses its first tool gets a new id.
+test('a chat that loses and gains entries keeps their order', async () => {
+  const size = 6;
+  const windows = [];
+  for (let from = 0; from < size; from++) {
+    for (let to = from + 1; to <= size; to++) windows.push([from, to]);
+  }
+  for (let kinds = 0; kinds < 2 ** size; kinds++) {
+    const log = Array.from({ length: size }, (_, i) => (kinds >> i) & 1
+      ? { id: `t${i}`, kind: 'tool', name: 'Bash', headline: `entry${i}` }
+      : { id: `m${i}`, kind: 'answered', text: `entry${i}` });
+    const app = page([pane(true)]);
+    await settle();
+    const shown = async ([from, to]) => {
+      app.setTranscript({ entries: log.slice(from, to), running: true });
+      app.tick();
+      await settle();
+      // A tool names its command in the summary and again in the details.
+      return app.nodes.get('chat-list').children.flatMap(node => nodeText(node).match(/entry\d/g))
+        .filter((name, i, all) => name !== all[i - 1]);
+    };
+    for (const before of windows) {
+      for (const after of windows) {
+        await shown(before);
+        assert.deepEqual(await shown(after), log.slice(...after).map((_, i) => `entry${after[0] + i}`),
+          `kinds ${kinds.toString(2)}: ${before} then ${after}`);
+      }
+    }
+  }
+});
+
+test('a poll leaves the unchanged messages of a chat in place', async () => {
+  const entry = i => ({ id: `m${i}`, kind: 'answered', text: `entry${i}` });
+  const app = page([pane(true)]);
+  await settle();
+  app.setTranscript({ entries: [1, 2, 3].map(entry), running: true, in_flight: true });
+  app.tick();
+  await settle();
+  const list = app.nodes.get('chat-list');
+  const kept = list.children.slice(1);
+  const moved = [];
+  const insertBefore = list.insertBefore;
+  list.insertBefore = function (child, next) { moved.push(nodeText(child).trim()); insertBefore.call(this, child, next); };
+  app.setTranscript({ entries: [2, 3, 4].map(entry), running: true, in_flight: true });
+  app.tick();
+  await settle();
+  assert.ok(kept.every((node, i) => list.children[i] === node));
+  assert.equal(moved.length, 1, 'moving a message would drop a text selection in it');
+});
+
+for (const [name, block] of [
+  ['full', window => { window.setItem = () => { throw new Error('storage is full'); }; }],
+  ['blocked', window => { window.setItem = window.getItem = () => { throw new Error('storage is blocked'); }; }],
+]) {
+  test(`a pane opens and switches views when the browser storage is ${name}`, async () => {
+    const waiting = listed('two', { surface_id: 'two', chat_capable: true, agent_cli: 'claude', attention: { id: 'a1' } });
+    const app = page([listed('one'), waiting], {}, {}, { path: '/', storage: block });
+    await settle();
+    app.tap('two');
+    await settle();
+    assert.equal(app.location.pathname, '/t/two');
+    assert.equal(app.nodes.get('picker').hidden, true);
+    assert.equal(app.nodes.get('chat').hidden, false);
+    app.nodes.get('view-terminal').dispatch('click');
+    await settle();
+    assert.equal(app.nodes.get('chat').hidden, true);
+    assert.equal(app.nodes.get('screen-wrap').hidden, false);
+  });
+}
