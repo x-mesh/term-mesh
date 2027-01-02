@@ -5300,42 +5300,6 @@ impl PtySurface {
     }
 }
 
-/// `work` on each of `items`, in their order. The shells print nothing while
-/// a replacement saves and restores their screens, so that runs on every core.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let run = || {
-        let mut done = Vec::new();
-        while let Some((index, item)) = {
-            let index = next.fetch_add(1, Ordering::Relaxed);
-            items.get(index).map(|item| (index, item))
-        } {
-            done.push((index, work(item)));
-        }
-        done
-    };
-    let helpers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(items.len())
-        .saturating_sub(1);
-    let mut done = std::thread::scope(|scope| {
-        // A thread the system refuses only leaves more for the others.
-        let helpers: Vec<_> = (0..helpers)
-            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, run).ok())
-            .collect();
-        let mut done = run();
-        for helper in helpers {
-            match helper.join() {
-                Ok(results) => done.extend(results),
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        }
-        done
-    });
-    done.sort_unstable_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, result)| result).collect()
-}
-
 impl PtyManager {
     /// What a new image would be handed, read while every reader keeps
     /// running. For a trial copy the new binary parses before this image
@@ -5434,7 +5398,7 @@ impl PtyManager {
             }
             shells.push((surface, spec, lifetime));
         }
-        let surfaces: Vec<_> = in_parallel(&shells, |(surface, spec, lifetime)| {
+        let surfaces: Vec<_> = super::handoff::in_parallel(&shells, |(surface, spec, lifetime)| {
             surface.handoff(spec.clone(), *lifetime, replay_limit)
         })
         .into_iter()
@@ -5532,7 +5496,7 @@ impl PtyManager {
         if screen_engine() == ScreenEngine::Vt100 {
             return Err(HandoffRefusal::Vt100Screen.to_string());
         }
-        for surface in &handoff.surfaces {
+        in_parallel(&handoff.surfaces, |surface| {
             if let Some(screen) = &surface.screen {
                 ScreenModel::from_state(&screen.state, screen.fed_through).map_err(|error| {
                     format!(
@@ -5549,8 +5513,10 @@ impl PtyManager {
                         surface.filter_state
                     )
                 })?;
-        }
-        Ok(())
+            Ok(())
+        })
+        .into_iter()
+        .collect()
     }
 
     /// A manager that carries on from the previous image of this process:
@@ -5567,7 +5533,7 @@ impl PtyManager {
             manager.instance_id = handoff.instance_id;
         }
         let mut unwritten: HashMap<_, _> = handoff.unwritten_input.into_iter().collect();
-        let screens = in_parallel(&handoff.surfaces, PtySurface::adopted_screen);
+        let screens = super::handoff::in_parallel(&handoff.surfaces, PtySurface::adopted_screen);
         let pty = handoff
             .surfaces
             .into_iter()

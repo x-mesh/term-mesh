@@ -320,12 +320,15 @@ impl<'a> Reader<'a> {
             _ => Err(DecodeError::Invalid(what)),
         }
     }
-    fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
+    fn slice(&mut self) -> Result<&'a [u8], DecodeError> {
         let n = self.u64()?;
         if n > MAX_FIELD_BYTES {
             return Err(DecodeError::Invalid("field length"));
         }
-        Ok(self.take(n as usize)?.to_vec())
+        self.take(n as usize)
+    }
+    fn bytes(&mut self) -> Result<Vec<u8>, DecodeError> {
+        Ok(self.slice()?.to_vec())
     }
     fn str(&mut self) -> Result<String, DecodeError> {
         String::from_utf8(self.bytes()?).map_err(|_| DecodeError::Invalid("string"))
@@ -458,7 +461,83 @@ fn get_lifetime(r: &mut Reader<'_>) -> Result<SurfaceLifetime, DecodeError> {
     }
 }
 
+/// `work` on each of `items`, in their order. The shells print nothing while
+/// a replacement saves and restores them, so that runs on every core.
+pub(super) fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let run = || {
+        let mut done = Vec::new();
+        while let Some((index, item)) = {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            items.get(index).map(|item| (index, item))
+        } {
+            done.push((index, work(item)));
+        }
+        done
+    };
+    let helpers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(items.len())
+        .saturating_sub(1);
+    let mut done = std::thread::scope(|scope| {
+        // A thread the system refuses only leaves more for the others.
+        let helpers: Vec<_> = (0..helpers)
+            .map_while(|_| std::thread::Builder::new().spawn_scoped(scope, run).ok())
+            .collect();
+        let mut done = run();
+        for helper in helpers {
+            match helper.join() {
+                Ok(results) => done.extend(results),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
+/// The file as [`encode_parts`] makes it, in one piece.
+#[cfg(test)]
 pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
+    encode_parts(daemon).concat()
+}
+
+fn put_surface(w: &mut Writer, s: &SurfaceHandoff) {
+    w.bytes(&s.surface_id);
+    w.str(&s.title);
+    w.str(&s.workspace_name);
+    w.u32(s.cols.into());
+    w.u32(s.rows.into());
+    w.str(&s.cwd);
+    w.u64(s.spawned_at_unix_secs);
+    w.u64(s.byte_seq);
+    w.i32(s.master_fd);
+    w.i32(s.pid);
+    w.i32(s.process_group);
+    w.opt(s.process_start_time.as_ref(), |w, v| w.u64(*v));
+    w.u64(s.modes.len() as u64);
+    for mode in &s.modes {
+        w.u32((*mode).into());
+    }
+    w.u64(s.replay.len() as u64);
+    for (seq, bytes) in &s.replay {
+        w.u64(*seq);
+        w.bytes(bytes);
+    }
+    w.opt(s.screen.as_ref(), |w, screen| {
+        w.bytes(&screen.state);
+        w.u64(screen.fed_through);
+    });
+    w.u8(s.filter_state);
+    w.bytes(&s.filter_pending);
+    w.opt(s.spec.as_ref(), put_spec);
+    w.opt(s.lifetime.as_ref(), put_lifetime);
+}
+
+/// What the file holds, in order: what comes before the surfaces, each
+/// surface, and the rest.
+pub fn encode_parts(daemon: &DaemonHandoff) -> Vec<Vec<u8>> {
     let mut w = Writer(Vec::new());
     w.0.extend_from_slice(MAGIC);
     let handoff = &daemon.manager;
@@ -472,37 +551,15 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
     w.u32(version);
     w.bytes(&handoff.instance_id);
     w.u64(handoff.surfaces.len() as u64);
-    for s in &handoff.surfaces {
-        w.bytes(&s.surface_id);
-        w.str(&s.title);
-        w.str(&s.workspace_name);
-        w.u32(s.cols.into());
-        w.u32(s.rows.into());
-        w.str(&s.cwd);
-        w.u64(s.spawned_at_unix_secs);
-        w.u64(s.byte_seq);
-        w.i32(s.master_fd);
-        w.i32(s.pid);
-        w.i32(s.process_group);
-        w.opt(s.process_start_time.as_ref(), |w, v| w.u64(*v));
-        w.u64(s.modes.len() as u64);
-        for mode in &s.modes {
-            w.u32((*mode).into());
-        }
-        w.u64(s.replay.len() as u64);
-        for (seq, bytes) in &s.replay {
-            w.u64(*seq);
-            w.bytes(bytes);
-        }
-        w.opt(s.screen.as_ref(), |w, screen| {
-            w.bytes(&screen.state);
-            w.u64(screen.fed_through);
-        });
-        w.u8(s.filter_state);
-        w.bytes(&s.filter_pending);
-        w.opt(s.spec.as_ref(), put_spec);
-        w.opt(s.lifetime.as_ref(), put_lifetime);
-    }
+    let mut parts = vec![w.0];
+    parts.extend(in_parallel(&handoff.surfaces, |surface| {
+        let replay: usize = surface.replay.iter().map(|(_, b)| 16 + b.len()).sum();
+        let screen = surface.screen.as_ref().map_or(0, |s| s.state.len());
+        let mut w = Writer(Vec::with_capacity(replay + screen + 4096));
+        put_surface(&mut w, surface);
+        w.0
+    }));
+    let mut w = Writer(Vec::new());
     w.u64(handoff.exited.len() as u64);
     for (surface_id, spec, lifetime) in &handoff.exited {
         w.bytes(surface_id);
@@ -589,7 +646,8 @@ pub fn encode(daemon: &DaemonHandoff) -> Vec<u8> {
             w.bytes(unread);
         }
     }
-    w.0
+    parts.push(w.0);
+    parts
 }
 
 /// The format version `bytes` was written in, read from its header alone.
@@ -661,6 +719,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
     }
     let instance_id = r.bytes()?;
     let mut surfaces = Vec::new();
+    let mut replays = Vec::new();
     for _ in 0..r.count()? {
         let surface_id = r.bytes()?;
         let title = r.str()?;
@@ -680,8 +739,9 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
         }
         let mut replay = Vec::new();
         for _ in 0..r.count()? {
-            replay.push((r.u64()?, r.bytes()?));
+            replay.push((r.u64()?, r.slice()?));
         }
+        replays.push(replay);
         let screen = r.opt(|r| {
             Ok(ScreenHandoff {
                 state: r.bytes()?,
@@ -709,7 +769,7 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
             process_group,
             process_start_time,
             modes,
-            replay,
+            replay: Vec::new(),
             screen,
             filter_state,
             filter_pending,
@@ -782,6 +842,13 @@ pub fn decode(bytes: &[u8]) -> Result<DaemonHandoff, DecodeError> {
     }
     if r.at != bytes.len() {
         return Err(DecodeError::Invalid("trailing bytes"));
+    }
+    let replays = in_parallel(&replays, |replay| {
+        let owned = |&(seq, bytes): &(u64, &[u8])| (seq, bytes.to_vec());
+        replay.iter().map(owned).collect()
+    });
+    for (surface, replay) in surfaces.iter_mut().zip(replays) {
+        surface.replay = replay;
     }
     Ok(DaemonHandoff {
         manager: ManagerHandoff {
