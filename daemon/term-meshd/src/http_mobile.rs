@@ -2250,17 +2250,6 @@ mod question_tests {
         );
         fs::rename(&replaced, &path).unwrap();
         assert_eq!(texts(&read(200)), ["x", "y", "z"]);
-
-        fs::write(&path, row("p") + &row("q") + &row("r")).unwrap();
-        // A coarse file clock can give both writes the same time.
-        let later = std::time::SystemTime::now() + Duration::from_secs(1);
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
-        assert_eq!(texts(&read(200)), ["p", "q", "r"]);
     }
 
     #[test]
@@ -3879,7 +3868,6 @@ pub(crate) fn transcript_for_peer(
 struct SessionLogRead {
     identity: FileIdentity,
     len: u64,
-    modified: (i64, i64),
     limit: usize,
     entries: Vec<Value>,
     turn_open: Option<bool>,
@@ -3888,7 +3876,7 @@ struct SessionLogRead {
 const SESSION_READ_CACHE_LOGS: usize = 32;
 
 /// An open chat asks every second or two, and the rows of a long log take tens
-/// of milliseconds to turn into entries, so a log that did not change is not
+/// of milliseconds to turn into entries, so a log that did not grow is not
 /// read again.
 fn read_session_log(
     path: &FsPath,
@@ -3898,8 +3886,7 @@ fn read_session_log(
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<SessionLogRead>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     // Taken before the read: rows that land in between make the next length
-    // differ, so they are never missed. The time catches a rewrite in place
-    // that keeps the length.
+    // differ, so they are never missed.
     let meta = fs::metadata(path).map_err(|e| {
         ApiError::conflict(
             "session_unavailable",
@@ -3911,14 +3898,10 @@ fn read_session_log(
         inode: meta.ino(),
     };
     let len = meta.len();
-    let modified = (meta.mtime(), meta.mtime_nsec());
     let cached = cache.lock().unwrap().get(path).cloned();
-    if let Some(read) = cached.filter(|read| {
-        read.identity == identity
-            && read.len == len
-            && read.modified == modified
-            && read.limit == limit
-    }) {
+    if let Some(read) =
+        cached.filter(|read| read.identity == identity && read.len == len && read.limit == limit)
+    {
         return Ok(read);
     }
     let lines = tail_json_lines(path)?;
@@ -3933,7 +3916,6 @@ fn read_session_log(
     let read = Arc::new(SessionLogRead {
         identity,
         len,
-        modified,
         limit,
         entries,
         turn_open,
